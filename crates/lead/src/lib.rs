@@ -1570,6 +1570,16 @@ fn parse_stop(item: &str) -> Option<Stop> {
 /// `bins` can name: the bank's own limit, for whoever reads a theme's numbers.
 pub const MOST_BANDS: usize = bank::MAX_BINS;
 
+/// The side of the bars the decibel scale's column stands on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScaleSide {
+    #[default]
+    Left,
+    Right,
+    Both,
+}
+
 /// An analyser section's look: audioMotion's controls as theme keys, with
 /// its defaults, so a configuration ports across.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1653,9 +1663,14 @@ pub struct Look {
     pub scale_x: bool,
     #[serde(default)]
     pub note_labels: bool,
-    /// `scale.y`: decibel labels at the left of the bars with faint lines across.
+    /// `scale.y`: decibel labels in a column of their own beside the bars,
+    /// with faint lines across them.
     #[serde(default)]
     pub scale_y: bool,
+    /// `scale.y = left | right | both`: which side the column stands on;
+    /// the left where the key only says it is on.
+    #[serde(default)]
+    pub scale_y_side: ScaleSide,
     /// `scale.size` and `scale.color`: the labels' size and colour.
     #[serde(default = "default_scale_size")]
     pub scale_size: u32,
@@ -1798,6 +1813,7 @@ impl Default for Look {
             scale_x: false,
             note_labels: false,
             scale_y: false,
+            scale_y_side: ScaleSide::Left,
             scale_size: default_scale_size(),
             scale_color: default_scale_color(),
             onset: OnsetLook::Off,
@@ -1851,7 +1867,7 @@ fn look_from_section(get: &dyn Fn(&str) -> Option<String>) -> Option<Look> {
     if let Some(r) = pair("range") {
         look.range = (r.0.max(1.0), r.1.max(r.0 + 1.0));
     }
-    if let Some(r) = pair("level.range") {
+    if let Some(r) = pair("level.range").filter(|r| r.0.is_finite() && r.1.is_finite()) {
         look.level_range = (r.0.min(r.1 - 1.0), r.1);
     }
     if let Some(v) = get("level.scale") {
@@ -1977,8 +1993,13 @@ fn look_from_section(get: &dyn Fn(&str) -> Option<String>) -> Option<Look> {
     if let Some(v) = flag("scale.x") {
         look.scale_x = v;
     }
-    if let Some(v) = flag("scale.y") {
-        look.scale_y = v;
+    if let Some(v) = get("scale.y") {
+        (look.scale_y, look.scale_y_side) = match v.trim().to_ascii_lowercase().as_str() {
+            "left" => (true, ScaleSide::Left),
+            "right" => (true, ScaleSide::Right),
+            "both" => (true, ScaleSide::Both),
+            _ => (truthy(Some(v.as_str())), ScaleSide::Left),
+        };
     }
     if let Some(v) = flag("note.labels") {
         look.note_labels = v;
@@ -7531,6 +7552,45 @@ mod look_tests {
         assert_eq!(defaults.peak_hold_ms, 500);
         assert_eq!(defaults.gravity, 3.8);
         assert_eq!(defaults.level_range, (-60.0, 0.0));
+    }
+
+    /// `scale.y` turns the decibel scale on and says its side: on alone is
+    /// the left, as it was before a side could be named; `left`, `right`
+    /// and `both` name it, in any case; anything that is not true is off.
+    #[test]
+    fn the_decibel_scale_reads_its_side_and_stands_left_where_none_is_named() {
+        let read = |text: &str| {
+            let look = spectrum_from_theme(text, "one", (100, 50), &settings(), "")
+                .unwrap()
+                .look
+                .expect("a design");
+            (look.scale_y, look.scale_y_side)
+        };
+        let named = |value: &str| read(&format!("[one]\nstyle = bars\nscale.y = {value}\n"));
+        assert_eq!(named("True"), (true, ScaleSide::Left));
+        assert_eq!(named("true"), (true, ScaleSide::Left));
+        assert_eq!(named("left"), (true, ScaleSide::Left));
+        assert_eq!(named("Right"), (true, ScaleSide::Right));
+        assert_eq!(named(" both "), (true, ScaleSide::Both));
+        assert_eq!(named("False"), (false, ScaleSide::Left));
+        assert_eq!(named("sideways"), (false, ScaleSide::Left));
+        assert_eq!(read("[one]\nstyle = bars\n"), (false, ScaleSide::Left));
+    }
+
+    /// A level range that is no number is not taken: the look keeps its own.
+    #[test]
+    fn a_level_range_that_is_no_number_is_left_out() {
+        let range = |value: &str| {
+            let text = format!("[one]\nstyle = bars\nlevel.range = {value}\n");
+            spectrum_from_theme(&text, "one", (100, 50), &settings(), "")
+                .unwrap()
+                .look
+                .expect("a design")
+                .level_range
+        };
+        assert_eq!(range("-70,-20"), (-70.0, -20.0));
+        assert_eq!(range("-inf,0"), (-60.0, 0.0));
+        assert_eq!(range("-60,nan"), (-60.0, 0.0));
     }
 
     #[test]

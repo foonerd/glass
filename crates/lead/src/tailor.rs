@@ -856,6 +856,7 @@ mod tests {
             "bass",
             "bluetooth",
             "bold",
+            "both",
             "button.",
             "c",
             "ccw",

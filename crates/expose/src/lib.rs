@@ -7110,6 +7110,9 @@ struct LabelCache {
     key: Option<LabelKey>,
     lines: Vec<(i32, i32, Frame)>,
     marks: Vec<(f32, f32, f32, f32, f32)>,
+    /// The decibel scale's column: what it was measured for (the labels'
+    /// size and the level range) and its width.
+    column: Option<((u32, u32, u32), f32)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -7667,6 +7670,117 @@ fn render_radial(
                 }
             });
         }
+    }
+}
+
+/// A run of bars as the layout places it: one channel's side of the box,
+/// both halves of a mirror together, beside the decibel scale's column.
+#[derive(Clone, Copy, PartialEq)]
+struct Run {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    hanging: bool,
+    /// The width of the scale's column at the run's left and at its right;
+    /// nothing on a side that has none.
+    scale: (f32, f32),
+}
+
+/// The space between the decibel scale's labels and the bars.
+const Y_SCALE_GAP: f32 = 3.0;
+
+/// The most steps a decibel scale is given, whatever its range.
+const Y_SCALE_STEPS: usize = 64;
+
+/// Whether the decibel scale is drawn: asked for, and the bars' height is
+/// decibels (not with a linear level scale, nor where a bar's opacity is
+/// its level).
+fn y_scale_on(look: &lead::Look) -> bool {
+    look.scale_y && !look.level_linear && !look.lumi
+}
+
+/// The decibel scale's steps over a level range: every 10 dB, every 20
+/// where the range spans 90 or more; none over a range that is no number.
+fn y_steps((lo, hi): (f32, f32)) -> impl Iterator<Item = f32> {
+    let step = if hi - lo >= 90.0 { 20.0 } else { 10.0 };
+    let first = (lo / step).ceil() * step;
+    let count = if lo.is_finite() && hi.is_finite() {
+        Y_SCALE_STEPS
+    } else {
+        0
+    };
+    (0..count)
+        .map(move |i| first + i as f32 * step)
+        .take_while(move |db| *db <= hi + 0.01)
+}
+
+/// A label of a scale, in the theme's regular font at the scale's size and
+/// colour.
+fn scale_label(look: &lead::Look, fonts: Option<&Fonts>, text: &str) -> Frame {
+    render_text(
+        fonts,
+        TextStyle::Regular,
+        look.scale_size,
+        look.scale_color,
+        text,
+        0,
+    )
+    .unwrap_or_else(|| bitmap_line(text))
+}
+
+/// The text of a decibel step.
+fn y_text(db: f32) -> String {
+    format!("{}", db.round() as i32)
+}
+
+/// The width of the decibel scale's column beside a run of bars: its
+/// widest label as the font sets it, and the gap to the bars. Nothing
+/// where no scale is drawn. Measured once for a size and a range.
+fn y_column(look: &lead::Look, fonts: Option<&Fonts>, cache: &mut LabelCache) -> f32 {
+    if !y_scale_on(look) {
+        return 0.0;
+    }
+    let key = (
+        look.scale_size,
+        look.level_range.0.to_bits(),
+        look.level_range.1.to_bits(),
+    );
+    if let Some((measured, width)) = cache.column {
+        if measured == key {
+            return width;
+        }
+    }
+    let widest = y_steps(look.level_range)
+        .map(|db| scale_label(look, fonts, &y_text(db)).width)
+        .max()
+        .unwrap_or(0);
+    let width = if widest == 0 {
+        0.0
+    } else {
+        widest as f32 + Y_SCALE_GAP
+    };
+    cache.column = Some((key, width));
+    width
+}
+
+/// The room the decibel scale's column takes at the left and at the right
+/// of a run of bars `width` wide, on the side or sides the look names. The
+/// bars keep at least half of their run: in a run too narrow for that the
+/// scale is left out and the bars have all of it.
+fn y_room(look: &lead::Look, column: f32, width: f32) -> (f32, f32) {
+    if column <= 0.0 {
+        return (0.0, 0.0);
+    }
+    let room = match look.scale_y_side {
+        lead::ScaleSide::Left => (column, 0.0),
+        lead::ScaleSide::Right => (0.0, column),
+        lead::ScaleSide::Both => (column, column),
+    };
+    if room.0 + room.1 > width / 2.0 {
+        (0.0, 0.0)
+    } else {
+        room
     }
 }
 
@@ -9004,57 +9118,57 @@ fn render_analyser(
     let mut areas: Vec<(usize, Area, &lead::Palette, f32)> = Vec::new();
     let half_w = fw / 2.0;
     let mirror = look.mirror;
+    // The decibel scale has a column of its own beside each run of bars, at
+    // the left, the right or both: the bars are laid out beside it, never
+    // under it.
+    let column = y_column(look, fonts, labels);
+    let mut runs: Vec<Run> = Vec::new();
+    let mut lay = |areas: &mut Vec<_>,
+                   ch: usize,
+                   (x, y, w, h): (f32, f32, f32, f32),
+                   hanging: bool,
+                   palette,
+                   alpha: f32| {
+        let scale = y_room(look, column, w);
+        let (x, w) = (x + scale.0, w - scale.0 - scale.1);
+        let run = Run {
+            x,
+            y,
+            w,
+            h,
+            hanging,
+            scale,
+        };
+        if !runs.contains(&run) {
+            runs.push(run);
+        }
+        push_areas(areas, mirror, ch, x, y, w, h, hanging, palette, alpha);
+    };
+    let half = bars_h / 2.0;
     match (look.layout, stereo) {
         (lead::Layout::DualVertical, true) => {
-            push_areas(
+            lay(&mut areas, 0, (0.0, 0.0, fw, half), false, left, 1.0);
+            lay(&mut areas, 1, (0.0, half, fw, half), true, right, 1.0);
+        }
+        (lead::Layout::DualHorizontal, true) => {
+            lay(&mut areas, 0, (0.0, 0.0, half_w, bars_h), false, left, 1.0);
+            lay(
                 &mut areas,
-                mirror,
-                0,
-                0.0,
-                0.0,
-                fw,
-                bars_h / 2.0,
-                false,
-                left,
-                1.0,
-            );
-            push_areas(
-                &mut areas,
-                mirror,
                 1,
-                0.0,
-                bars_h / 2.0,
-                fw,
-                bars_h / 2.0,
-                true,
+                (half_w, 0.0, half_w, bars_h),
+                false,
                 right,
                 1.0,
             );
         }
-        (lead::Layout::DualHorizontal, true) => {
-            push_areas(
-                &mut areas, mirror, 0, 0.0, 0.0, half_w, bars_h, false, left, 1.0,
-            );
-            push_areas(
-                &mut areas, mirror, 1, half_w, 0.0, half_w, bars_h, false, right, 1.0,
-            );
-        }
         (lead::Layout::DualCombined, true) => {
-            push_areas(
-                &mut areas, mirror, 0, 0.0, 0.0, fw, bars_h, false, left, 1.0,
-            );
-            push_areas(
-                &mut areas, mirror, 1, 0.0, 0.0, fw, bars_h, false, right, 0.5,
-            );
+            lay(&mut areas, 0, (0.0, 0.0, fw, bars_h), false, left, 1.0);
+            lay(&mut areas, 1, (0.0, 0.0, fw, bars_h), false, right, 0.5);
         }
-        _ => push_areas(
+        _ => lay(
             &mut areas,
-            mirror,
             0,
-            0.0,
-            0.0,
-            fw,
-            bars_h,
+            (0.0, 0.0, fw, bars_h),
             false,
             &look.palette,
             1.0,
@@ -9212,7 +9326,7 @@ fn render_analyser(
         }
     }
     if look.scale_x || look.scale_y {
-        draw_scales(out, a, &areas, body_h, fonts, labels);
+        draw_scales(out, a, &areas, &runs, body_h, fonts, labels);
     }
 }
 
@@ -9249,13 +9363,15 @@ fn across_bands(edges: &[(f32, f32)], hz: f32) -> Option<f32> {
 
 /// The scales of a box: frequency labels in a strip under the bars, one set
 /// per distinct run of bands (each half of a mirror, each channel's side),
-/// with a tick above each; and decibel labels at the left of each bars area
-/// with a faint line across at every step. Set once per look and box, then
-/// blitted every frame.
+/// with a tick above each; and decibel labels in a column beside each run
+/// of bars, on the side or sides the look names, with a faint line across
+/// the run at every step. Set once per look and box, then blitted every
+/// frame.
 fn draw_scales(
     out: &mut Frame,
     a: &plot::Analyser,
     areas: &[(usize, Area, &lead::Palette, f32)],
+    runs: &[Run],
     body_h: f32,
     fonts: Option<&Fonts>,
     cache: &mut LabelCache,
@@ -9276,7 +9392,8 @@ fn draw_scales(
             | u8::from(look.scale_y) << 1
             | u8::from(look.note_labels) << 2
             | u8::from(look.level_linear) << 3
-            | u8::from(look.lumi) << 4,
+            | u8::from(look.lumi) << 4
+            | (look.scale_y_side as u8) << 5,
         size: look.scale_size,
         color: look.scale_color,
         layout: look.layout as u8,
@@ -9287,12 +9404,7 @@ fn draw_scales(
         cache.key = Some(key);
         cache.lines.clear();
         cache.marks.clear();
-        let color = look.scale_color;
-        let size = look.scale_size;
-        let set = |text: &str| -> Frame {
-            render_text(fonts, TextStyle::Regular, size, color, text, 0)
-                .unwrap_or_else(|| bitmap_line(text))
-        };
+        let set = |text: &str| -> Frame { scale_label(look, fonts, text) };
         if look.scale_x {
             let notes: Vec<(f32, String)> = (1..=8)
                 .map(|k| (32.703 * 2f32.powi(k - 1), format!("C{k}")))
@@ -9302,17 +9414,17 @@ fn draw_scales(
                 .map(|(f, t)| (*f, (*t).to_string()))
                 .collect();
             let labels = if look.note_labels { &notes } else { &hz };
-            let mut runs: Vec<(f32, f32, bool)> = Vec::new();
+            let mut spans: Vec<(f32, f32, bool)> = Vec::new();
             for (_, area, _, _) in areas {
-                let run = (area.x, area.w, area.reversed);
-                if !runs
+                let span = (area.x, area.w, area.reversed);
+                if !spans
                     .iter()
-                    .any(|r| r.0 == run.0 && r.1 == run.1 && r.2 == run.2)
+                    .any(|r| r.0 == span.0 && r.1 == span.1 && r.2 == span.2)
                 {
-                    runs.push(run);
+                    spans.push(span);
                 }
             }
-            for (x, w, reversed) in runs {
+            for (x, w, reversed) in spans {
                 for (f, text) in labels {
                     let Some(t) = across_bands(&a.edges, *f) else {
                         continue;
@@ -9332,41 +9444,38 @@ fn draw_scales(
                 }
             }
         }
-        if look.scale_y && !look.level_linear && !look.lumi {
+        if y_scale_on(look) {
             let (lo, hi) = look.level_range;
-            let step = if hi - lo >= 90.0 { 20.0 } else { 10.0 };
-            let mut seen: Vec<(u32, u32, u32, u32, bool)> = Vec::new();
-            for (_, area, _, _) in areas {
-                let sig = (
-                    area.x.to_bits(),
-                    area.y.to_bits(),
-                    area.w.to_bits(),
-                    area.h.to_bits(),
-                    area.hanging,
-                );
-                if seen.contains(&sig) {
-                    continue;
-                }
-                seen.push(sig);
-                let mut db = (lo / step).ceil() * step;
-                while db <= hi + 0.01 {
+            // A column of labels beside each run of bars, in the room the
+            // layout left for it: against the bars on either side, and a
+            // faint line across the run at each step.
+            for run in runs.iter().filter(|run| run.scale != (0.0, 0.0)) {
+                for db in y_steps(look.level_range) {
                     let level = ((db - lo) / (hi - lo).max(1.0)).clamp(0.0, 1.0);
-                    let y = if area.hanging {
-                        area.y + level * area.h
+                    let y = if run.hanging {
+                        run.y + level * run.h
                     } else {
-                        area.y + area.h - level * area.h
+                        run.y + run.h - level * run.h
                     };
-                    let line = set(&format!("{}", db.round() as i32));
-                    let top = (y - line.height as f32 / 2.0)
-                        .clamp(area.y, (area.y + area.h - line.height as f32).max(area.y));
-                    let left = area.x + 30.0 - line.width as f32;
-                    cache
-                        .lines
-                        .push((left.round().max(0.0) as i32, top.round() as i32, line));
+                    let text = y_text(db);
+                    let top = |line: &Frame| {
+                        (y - line.height as f32 / 2.0)
+                            .clamp(run.y, (run.y + run.h - line.height as f32).max(run.y))
+                            .round() as i32
+                    };
+                    if run.scale.0 > 0.0 {
+                        let line = set(&text);
+                        let left = run.x - Y_SCALE_GAP - line.width as f32;
+                        cache.lines.push((left.round() as i32, top(&line), line));
+                    }
+                    if run.scale.1 > 0.0 {
+                        let line = set(&text);
+                        let left = run.x + run.w + Y_SCALE_GAP;
+                        cache.lines.push((left.round() as i32, top(&line), line));
+                    }
                     cache
                         .marks
-                        .push((area.x + 33.0, y - 0.5, area.x + area.w, y + 0.5, 0.2));
-                    db += step;
+                        .push((run.x, y - 0.5, run.x + run.w, y + 0.5, 0.2));
                 }
             }
         }
@@ -13176,13 +13285,11 @@ mod analyser_tests {
     }
 
     /// With the frequency scale on, the bars end above a strip that holds
-    /// the labels, a label under the band edge at 100 Hz; with the level
-    /// scale on, a label sits at the left near the top for 0 dB.
+    /// the labels, a label under the band edge at 100 Hz.
     #[test]
-    fn the_scales_sit_under_and_beside_the_bars() {
+    fn the_frequency_scale_sits_in_a_strip_under_the_bars() {
         let look = Look {
             scale_x: true,
-            scale_y: true,
             smoothing: 0.0,
             peaks: false,
             bar_space: 0.0,
@@ -13207,15 +13314,171 @@ mod analyser_tests {
         // The 100 Hz label is centred on x 100: some ink near it in the strip.
         let inked = (90..111).any(|x| (64..80).any(|y| lit(pixel(picture, x, y))));
         assert!(inked, "the 100 Hz label in the strip");
-        // The 0 dB label at the left near the top of the bars.
-        let db0 = (0..30).any(|x| {
-            (0..12).any(|y| {
-                let p = pixel(picture, x, y);
-                // The label's grey over a bar's colour reads as a change from the bar.
-                p != pixel(picture, 60, y)
-            })
-        });
-        assert!(db0, "the 0 dB label at the top left");
+    }
+
+    /// A look for the decibel scale's tests: green bars, the scale's labels
+    /// in magenta, so a label's ink and a bar's are told apart by colour.
+    fn scaled_look(side: lead::ScaleSide) -> Look {
+        Look {
+            scale_y: true,
+            scale_y_side: side,
+            scale_color: [255, 0, 255],
+            smoothing: 0.0,
+            peaks: false,
+            bgr_alpha: 1.0,
+            color_mode: lead::ColorMode::Index,
+            palette: lead::Palette::parse("#00c000").expect("one stop"),
+            ..Look::default()
+        }
+    }
+
+    /// The columns of a box that hold the ink of a scale's label while
+    /// nothing sounds, and the columns the look draws its bands in:
+    /// whatever differs between silence and every band full.
+    fn label_and_band_columns(look: &Look, w: u32, h: u32, stereo: bool) -> (Vec<u32>, Vec<u32>) {
+        let draw = |level: f32| {
+            let mut a = analyser(look.clone(), w, h, vec![level; 8], vec![level; 8]);
+            a.stereo = stereo;
+            let mut motion = AnalyserMotion::default();
+            motion.advance(&a, 0).clone()
+        };
+        let (silent, full) = (draw(0.0), draw(1.0));
+        let label = |p: [u8; 4]| p[0] > 128 && p[2] > 128;
+        let labels = (0..w)
+            .filter(|&x| (0..h).any(|y| label(pixel(&silent, x, y))))
+            .collect();
+        let bands = (0..w)
+            .filter(|&x| (0..h).any(|y| pixel(&silent, x, y) != pixel(&full, x, y)))
+            .collect();
+        (labels, bands)
+    }
+
+    /// The decibel scale stands in a column of its own: at the left where
+    /// the look only turns it on, at the right or on both sides where the
+    /// look says so, and the bars begin and end beside it.
+    #[test]
+    fn the_decibel_scale_stands_beside_the_bars_on_the_side_the_look_names() {
+        let columns = |side| {
+            let look = Look {
+                bar_space: 0.0,
+                ..scaled_look(side)
+            };
+            label_and_band_columns(&look, 480, 120, false)
+        };
+        let (labels, bands) = columns(lead::ScaleSide::Left);
+        let (first, last) = (bands[0], bands[bands.len() - 1]);
+        assert!(!labels.is_empty(), "the labels are drawn");
+        assert!(
+            labels.iter().all(|&x| x < first),
+            "left: every label before the first bar at {first}: {labels:?}"
+        );
+        assert_eq!(last, 479, "left: the bars reach the box's right edge");
+        let (labels, bands) = columns(lead::ScaleSide::Right);
+        let (first, last) = (bands[0], bands[bands.len() - 1]);
+        assert!(!labels.is_empty(), "the labels are drawn");
+        assert!(
+            labels.iter().all(|&x| x > last),
+            "right: every label after the last bar at {last}: {labels:?}"
+        );
+        assert_eq!(first, 0, "right: the bars start at the box's left edge");
+        let (labels, bands) = columns(lead::ScaleSide::Both);
+        let (first, last) = (bands[0], bands[bands.len() - 1]);
+        assert!(
+            labels.iter().any(|&x| x < first) && labels.iter().any(|&x| x > last),
+            "both: labels before the first bar and after the last"
+        );
+        assert!(
+            labels.iter().all(|&x| x < first || x > last),
+            "both: none between the bars: {labels:?}"
+        );
+        assert_eq!(
+            first as i32,
+            479 - last as i32,
+            "both: the same room on each side"
+        );
+    }
+
+    /// Whatever the look draws, bars, a graph, dots or a waterfall, in any
+    /// layout, mirrored or not, with the scale at either side or both: no
+    /// column of the box holds both a label of the scale and the picture
+    /// of a band.
+    #[test]
+    fn nothing_of_the_bands_is_drawn_in_the_decibel_scales_column() {
+        let styles = [
+            lead::LookStyle::Bars,
+            lead::LookStyle::Graph,
+            lead::LookStyle::Dots,
+            lead::LookStyle::Waterfall,
+        ];
+        let layouts = [
+            (Layout::Single, false),
+            (Layout::DualVertical, true),
+            (Layout::DualHorizontal, true),
+            (Layout::DualCombined, true),
+        ];
+        let sides = [
+            lead::ScaleSide::Left,
+            lead::ScaleSide::Right,
+            lead::ScaleSide::Both,
+        ];
+        for style in styles {
+            for (layout, stereo) in layouts {
+                for mirror in [0, 1, -1] {
+                    for side in sides {
+                        let look = Look {
+                            style,
+                            layout,
+                            mirror,
+                            line_width: 3.0,
+                            ..scaled_look(side)
+                        };
+                        let (labels, bands) = label_and_band_columns(&look, 480, 120, stereo);
+                        let what = format!("{style:?} {layout:?} mirror {mirror} {side:?}");
+                        assert!(!labels.is_empty(), "{what}: the labels are drawn");
+                        assert!(!bands.is_empty(), "{what}: the bands are drawn");
+                        let shared: Vec<u32> = labels
+                            .iter()
+                            .copied()
+                            .filter(|x| bands.contains(x))
+                            .collect();
+                        assert!(
+                            shared.is_empty(),
+                            "{what}: columns {shared:?} hold a label and a band"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// In a box too narrow to give the scale its column and leave the bars
+    /// half of their run, the scale is left out and the bars have it all.
+    #[test]
+    fn a_run_too_narrow_for_the_scale_is_all_bars() {
+        let look = Look {
+            bar_space: 0.0,
+            ..scaled_look(lead::ScaleSide::Both)
+        };
+        let (labels, bands) = label_and_band_columns(&look, 80, 60, false);
+        assert!(labels.is_empty(), "no label: {labels:?}");
+        assert_eq!(bands, (0..80).collect::<Vec<u32>>(), "bars across the box");
+    }
+
+    /// A level range that is no number gives the scale no steps, and a wide
+    /// one a step every 20 dB.
+    #[test]
+    fn the_decibel_scale_steps_over_a_range_that_is_a_number() {
+        assert_eq!(y_steps((f32::NEG_INFINITY, 0.0)).count(), 0);
+        assert_eq!(y_steps((f32::NAN, 0.0)).count(), 0);
+        assert_eq!(
+            y_steps((-60.0, 0.0)).collect::<Vec<f32>>(),
+            vec![-60.0, -50.0, -40.0, -30.0, -20.0, -10.0, 0.0]
+        );
+        assert_eq!(
+            y_steps((-100.0, 0.0)).collect::<Vec<f32>>(),
+            vec![-100.0, -80.0, -60.0, -40.0, -20.0, 0.0]
+        );
+        assert_eq!(y_steps((-1.0e9, 0.0)).count(), Y_SCALE_STEPS);
     }
 
     /// An onset in the bass group: with `flash` the bass band brightens
