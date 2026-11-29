@@ -27,9 +27,19 @@ android {
     }
     sourceSets {
         main {
-            // libSDL2.so, libc++_shared.so and libmain.so, per ABI, built
-            // before Gradle runs; nothing is compiled by Gradle itself.
+            // libSDL2.so, libc++_shared.so, libmain.so and the starter, per
+            // ABI, built before Gradle runs; nothing is compiled by Gradle
+            // itself.
             jniLibs.srcDirs = ['src/main/jniLibs']
+        }
+    }
+    packaging {
+        jniLibs {
+            // The app's libraries are unpacked when the app is installed,
+            // not read from inside the package: the app runs its starter
+            // from the folder they are unpacked to, and Android lets an app
+            // run a program from nowhere else.
+            useLegacyPackaging true
         }
     }
     lint {
@@ -37,3 +47,29 @@ android {
         checkReleaseBuilds false
     }
 }
+
+// The app's starter is a program, and ndk-build names a program without an
+// extension. The package carries, and Android unpacks, only what is named
+// as a library is: it is named so here, before the libraries are gathered.
+// An ABI without its starter stops the build: that app would show a folder
+// theme's gallery without pictures.
+def nameStarter = tasks.register('nameStarter') {
+    doLast {
+        def libraries = file('src/main/jniLibs')
+        def abis = libraries.listFiles()?.findAll { it.isDirectory() } ?: []
+        if (abis.isEmpty()) {
+            throw new GradleException("no libraries under ${libraries}: scripts/ship-android.sh builds them")
+        }
+        abis.each { abi ->
+            def program = new File(abi, 'glassdraw')
+            def starter = new File(abi, 'libglassdraw.so')
+            if (program.exists()) {
+                ant.move(file: program, tofile: starter, overwrite: true)
+            }
+            if (!starter.exists()) {
+                throw new GradleException("the app's starter is missing for ${abi.name} (${starter})")
+            }
+        }
+    }
+}
+preBuild.dependsOn nameStarter

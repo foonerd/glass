@@ -516,6 +516,14 @@ impl Run {
     /// folder read is answered, an answer from the folder is given again
     /// as its pictures land, and in the answer the face is about to see
     /// the theme and the meter on show are this remote's.
+    ///
+    /// One answer a frame, the newest: the one made in this frame where
+    /// there is one, else the one the frame holds. It is marked, and given
+    /// once, to the source and to this frame. The frame's own answer is the
+    /// one before a new one; marking that and giving it after the new one
+    /// put the older answer over the newer, and a picture that had just
+    /// landed, or the answer to a new ask, was not seen until the gallery
+    /// asked again.
     pub fn tick(
         &mut self,
         own: Option<&str>,
@@ -534,10 +542,10 @@ impl Run {
                 None
             }
         };
-        if let Some(read) = read {
+        let mut newest = read.map(|read| {
             self.reading = None;
-            self.answer(read, source);
-        }
+            self.answer(read)
+        });
         let Run {
             asked, previews, ..
         } = self;
@@ -545,7 +553,7 @@ impl Run {
             let landed = previews.landed();
             if landed != asked.landed {
                 asked.landed = landed;
-                source.answer_themes(folder_answer(
+                newest = Some(folder_answer(
                     &asked.list,
                     &asked.folder,
                     asked.serial,
@@ -553,19 +561,22 @@ impl Run {
                 ));
             }
         }
-        if let Some(mine) = input
-            .themes
-            .as_ref()
-            .and_then(|held| marked(held, own, meter))
-        {
-            source.answer_themes(mine.clone());
-            input.themes = Some(Arc::new(mine));
+        let seen = match newest {
+            Some(newest) => Some(marked(&newest, own, meter).unwrap_or(newest)),
+            None => input
+                .themes
+                .as_ref()
+                .and_then(|held| marked(held, own, meter)),
+        };
+        if let Some(seen) = seen {
+            source.answer_themes(seen.clone());
+            input.themes = Some(Arc::new(seen));
         }
     }
 
-    /// The folder's answer to an ask, given at once with the pictures
-    /// there are; the ones missing are asked of the previews.
-    fn answer(&mut self, read: Read, source: &mut TapSource) {
+    /// The folder's answer to an ask, made at once with the pictures there
+    /// are; the ones missing are asked of the previews.
+    fn answer(&mut self, read: Read) -> lead::Themes {
         let list = match read.list {
             Ok(list) => list,
             Err(e) => {
@@ -576,10 +587,7 @@ impl Run {
                 );
                 self.asked = None;
                 // An empty answer, so the gallery does not wait for one.
-                source.answer_themes(folder_answer(&[], &read.folder, read.serial, &|_, _| {
-                    String::new()
-                }));
-                return;
+                return folder_answer(&[], &read.folder, read.serial, &|_, _| String::new());
             }
         };
         let previews = &mut self.previews;
@@ -603,12 +611,9 @@ impl Run {
                 previews.want(&read.templates, &theme.folder, None);
             }
         }
-        source.answer_themes(folder_answer(
-            &list,
-            &read.folder,
-            read.serial,
-            &|theme, meter| previews.picture(&read.templates, theme, meter),
-        ));
+        let answer = folder_answer(&list, &read.folder, read.serial, &|theme, meter| {
+            previews.picture(&read.templates, theme, meter)
+        });
         self.asked = Some(Asked {
             folder: read.folder,
             serial: read.serial,
@@ -616,6 +621,7 @@ impl Run {
             list,
             landed: previews.landed(),
         });
+        answer
     }
 }
 
@@ -655,8 +661,8 @@ struct Job {
 /// program without a window on the theme, one theme at a time, and keeps
 /// them in its cache. A preview is fresh while it is not older than the
 /// theme's `meters.txt`; those of another version of this program are
-/// removed. Not on Android, where an app cannot start itself again: the
-/// gallery shows the names there.
+/// removed. An Android app cannot start itself again: there the starter
+/// the app carries among its libraries runs the drawing (`starter_beside`).
 struct Previews {
     /// `<cache>/local-previews`.
     root: PathBuf,
@@ -711,9 +717,6 @@ impl Previews {
     /// the frame loop; what is asked already, or failed this session, is
     /// not asked again.
     fn want(&mut self, templates: &Path, theme: &str, meter: Option<&str>) {
-        if cfg!(target_os = "android") {
-            return;
-        }
         let job = Job {
             templates: templates.to_path_buf(),
             theme: theme.to_string(),
@@ -1009,7 +1012,84 @@ fn run_self(args: &[&str], said: &Path, within: Duration) -> Result<(), String> 
     }
 }
 
-#[cfg(not(any(windows, all(unix, not(target_os = "android")))))]
+/// The name the app's starter has among its libraries. Android unpacks,
+/// and lets an app run, only what is named as a library is.
+#[cfg(any(test, target_os = "android"))]
+const STARTER: &str = "libglassdraw.so";
+
+/// The app's starter, which lies beside the app's own library: `library`
+/// is that library's file as the system's loader names it. Where an app's
+/// libraries stay inside its package (the loader then names the package,
+/// an exclamation mark and the place in it) nothing is unpacked and there
+/// is no starter to run; neither is there in an app built without one.
+#[cfg(any(test, target_os = "android"))]
+fn starter_beside(library: &Path) -> Result<PathBuf, String> {
+    if library.to_string_lossy().contains("!/") {
+        return Err(format!(
+            "the app's libraries are not unpacked on this device ({})",
+            library.display()
+        ));
+    }
+    let starter = library
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .ok_or_else(|| format!("the app's library has no folder ({})", library.display()))?
+        .join(STARTER);
+    if starter.is_file() {
+        Ok(starter)
+    } else {
+        Err(format!(
+            "the app carries no starter ({})",
+            starter.display()
+        ))
+    }
+}
+
+/// On Android an app is no program to start again: the drawing is run by
+/// the starter the app carries among its libraries, which loads the app's
+/// own library and enters the display with `args` (`android::glass_draw`).
+/// The libraries the starter needs lie in its own folder, which the
+/// loader is told. The standard library's spawn serves, as on Windows:
+/// there is no glibc on Android to be newer than the device's.
+#[cfg(target_os = "android")]
+fn run_self(args: &[&str], said: &Path, within: Duration) -> Result<(), String> {
+    let starter = starter_beside(&crate::android::library_file()?)?;
+    let libraries = starter.parent().map(Path::to_path_buf).unwrap_or_default();
+    let words = std::fs::File::create(said).map_err(|e| format!("{}: {e}", said.display()))?;
+    let errors = words
+        .try_clone()
+        .map_err(|e| format!("{}: {e}", said.display()))?;
+    let mut child = std::process::Command::new(&starter)
+        .args(args)
+        .env("LD_LIBRARY_PATH", &libraries)
+        .stdin(std::process::Stdio::null())
+        .stdout(words)
+        .stderr(errors)
+        .spawn()
+        .map_err(|e| format!("the app's starter does not start: {e}"))?;
+    let started = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(status)) => {
+                return Err(match status.code() {
+                    Some(code) => format!("the drawing ended in failure (code {code})"),
+                    None => "the drawing was ended from outside".to_string(),
+                })
+            }
+            Ok(None) => {}
+            Err(e) => return Err(format!("the drawing could not be waited for: {e}")),
+        }
+        if started.elapsed() >= within {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("the drawing did not end in time".to_string());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[cfg(not(any(windows, unix)))]
 fn run_self(_args: &[&str], _said: &Path, _within: Duration) -> Result<(), String> {
     Err("this program cannot start itself again on this system".to_string())
 }
@@ -1466,6 +1546,135 @@ mod tests {
         assert_eq!(
             last_words(&said).as_deref(),
             Some("glass: the snapshot run wrote no picture")
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn the_newest_answer_is_the_one_the_face_sees() {
+        use intake::Source as _;
+        let base = std::env::temp_dir().join(format!("glass-gallery-tick-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let templates = base.join("themes");
+        for (folder, text) in [("1280x720_one", "[a]\n"), ("1280x720_two", "[b]\n")] {
+            std::fs::create_dir_all(templates.join(folder)).unwrap();
+            std::fs::write(templates.join(folder).join("meters.txt"), text).unwrap();
+        }
+        let list = vec![theme("1280x720_one", &["a"]), theme("1280x720_two", &["b"])];
+        let mut run = Run::new(&base.join("cache"));
+        let mut source = TapSource::new(8, 1.0).without_player();
+        let pictures = |t: &lead::Themes| -> Vec<bool> {
+            t.items.iter().map(|i| !i.art_file.is_empty()).collect()
+        };
+        let on_show =
+            |t: &lead::Themes| -> Vec<bool> { t.items.iter().map(|i| i.on_show).collect() };
+
+        // The gallery was asked and answered, no picture drawn yet; the
+        // answer is held as it was made, the one on show not yet marked,
+        // which is how a frame finds it when the next thing happens at once.
+        source.answer_themes(folder_answer(&list, "", 7, &|_, _| String::new()));
+        run.asked = Some(Asked {
+            folder: String::new(),
+            serial: 7,
+            templates: templates.clone(),
+            list: list.clone(),
+            landed: 0,
+        });
+        // A picture lands, as the drawing leaves it, before the next frame.
+        let thumb = run
+            .previews
+            .dir(&templates)
+            .join("1280x720_one")
+            .join("a.thumb.png");
+        std::fs::create_dir_all(thumb.parent().unwrap()).unwrap();
+        std::fs::write(&thumb, b"png").unwrap();
+        run.previews.landed.fetch_add(1, Ordering::AcqRel);
+        let mut input = source.poll();
+        assert_eq!(pictures(input.themes.as_ref().unwrap()), [false, false]);
+        run.tick(Some("1280x720_two"), "b", &mut source, &mut input);
+        let seen = input.themes.clone().expect("an answer in this frame");
+        assert_eq!(
+            (pictures(&seen), on_show(&seen)),
+            (vec![true, false], vec![false, true]),
+            "the picture that landed, on the answer marked as this remote's"
+        );
+        let held = source.poll().themes.expect("the answer held");
+        assert_eq!(
+            (pictures(&held), on_show(&held), held.serial),
+            (vec![true, false], vec![false, true], 7),
+            "the next frame holds it too: the answer before it was not put over it"
+        );
+
+        // A frame with nothing new changes nothing.
+        let mut input = source.poll();
+        run.tick(Some("1280x720_two"), "b", &mut source, &mut input);
+        assert!(Arc::ptr_eq(&held, input.themes.as_ref().unwrap()));
+
+        // A new ask is answered (a theme's variants, its picture in hand)
+        // in the frame in which the remote's own theme changed, so the
+        // answer the frame holds wants other marks: the new answer stands.
+        let (tx, rx) = mpsc::channel();
+        tx.send(Read {
+            folder: "1280x720_one".into(),
+            serial: 8,
+            templates: templates.clone(),
+            list: Ok(list.clone()),
+        })
+        .unwrap();
+        run.reading = Some(rx);
+        let mut input = source.poll();
+        run.tick(Some("1280x720_one"), "a", &mut source, &mut input);
+        let seen = input.themes.clone().expect("the new ask's answer");
+        assert_eq!(
+            (
+                seen.serial,
+                seen.folder.as_str(),
+                pictures(&seen),
+                on_show(&seen)
+            ),
+            (8, "1280x720_one", vec![true], vec![true]),
+            "the variants asked for, the one on show marked"
+        );
+        assert_eq!(source.poll().themes.map(|t| t.serial), Some(8));
+
+        // Without a new answer the one held is marked anew as the meter on
+        // show changes.
+        let mut input = source.poll();
+        run.tick(Some("1280x720_one"), "z", &mut source, &mut input);
+        assert_eq!(on_show(input.themes.as_ref().unwrap()), [false]);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn an_apps_starter_is_the_one_beside_its_unpacked_library() {
+        let base =
+            std::env::temp_dir().join(format!("glass-gallery-starter-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let libraries = base.join("lib").join("arm64");
+        std::fs::create_dir_all(&libraries).unwrap();
+        let library = libraries.join("libmain.so");
+        // An app built without a starter: said, with where it was looked for.
+        let none = starter_beside(&library).unwrap_err();
+        assert!(
+            none.starts_with("the app carries no starter (") && none.contains(STARTER),
+            "{none}"
+        );
+        // Beside the library, where the app's libraries are unpacked.
+        std::fs::write(libraries.join(STARTER), b"elf").unwrap();
+        assert_eq!(starter_beside(&library), Ok(libraries.join(STARTER)));
+        // Libraries left inside the package: nothing is unpacked to run,
+        // whatever lies where the package is.
+        let packed = base.join("base.apk!/lib/arm64-v8a/libmain.so");
+        let inside = starter_beside(&packed).unwrap_err();
+        assert!(
+            inside.starts_with("the app's libraries are not unpacked on this device ("),
+            "{inside}"
+        );
+        // A library's name without a folder leads nowhere.
+        let bare = starter_beside(Path::new("libmain.so")).unwrap_err();
+        assert!(
+            bare.starts_with("the app's library has no folder ("),
+            "{bare}"
         );
         let _ = std::fs::remove_dir_all(&base);
     }

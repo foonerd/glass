@@ -3,8 +3,16 @@
 //! the arguments the activity gives; that library, Glass's own or one that
 //! brings a face, hands them on to [`enter`]. Nothing here draws: it points
 //! the display at the app's own storage and runs it as a remote.
+//!
+//! An app is no program that can be started a second time, as a remote on
+//! a desktop starts itself to draw a folder theme's previews. The app
+//! carries a starter for that among its libraries, a small program Android
+//! lets an app run from there; it loads this library and calls
+//! [`glass_draw`] with its arguments.
 
 use std::ffi::{c_char, c_int, CStr, CString};
+use std::path::PathBuf;
+use std::process::ExitCode;
 
 use crate::{run_with, Overlay};
 
@@ -76,6 +84,21 @@ pub unsafe fn enter(
     ) {
         SDL_SetHint(name.as_ptr(), value.as_ptr());
     }
+    let mut args = arguments(argc, argv);
+    if !args.iter().any(|a| a == "--remote") {
+        args.insert(1, "--remote".to_string());
+    }
+    let _ = run_with(args, face);
+    0
+}
+
+/// The arguments as a command line would give them, the program's name
+/// first; "glass" stands in where there is none.
+///
+/// # Safety
+///
+/// `argv` holds `argc` C strings.
+unsafe fn arguments(argc: c_int, argv: *const *const c_char) -> Vec<String> {
     let count = usize::try_from(argc).unwrap_or(0);
     let mut args: Vec<String> = (0..count)
         .filter_map(|i| {
@@ -86,9 +109,52 @@ pub unsafe fn enter(
     if args.is_empty() {
         args.push("glass".to_string());
     }
-    if !args.iter().any(|a| a == "--remote") {
-        args.insert(1, "--remote".to_string());
+    args
+}
+
+/// What the app's starter calls: the display run once with the arguments
+/// given, as a program's command line names them, with no window, no
+/// remote and no face. This is the run that draws a folder theme's
+/// previews for the gallery. The environment is the app's own, handed down
+/// by the app that started the starter, so the theme, its fonts and the
+/// app's storage are found as the app finds them. Nothing of SDL's or of
+/// the activity's is touched: there is no activity in the starter. The
+/// answer is the run's exit code.
+///
+/// # Safety
+///
+/// `argv` holds `argc` C strings, as a program's `main` is given them.
+#[no_mangle]
+pub unsafe extern "C" fn glass_draw(argc: c_int, argv: *const *const c_char) -> c_int {
+    code_of(run_with(arguments(argc, argv), None))
+}
+
+/// An exit code as the number a program ends with. The standard library
+/// keeps the number to itself and lets two codes be compared, so it is
+/// found among the 256 there are; one that is none of them is a failure.
+fn code_of(code: ExitCode) -> c_int {
+    (0..=u8::MAX)
+        .find(|n| ExitCode::from(*n) == code)
+        .map_or(1, c_int::from)
+}
+
+/// The file of this library as the system's loader names it: a path under
+/// the folder the app's libraries are unpacked to, or one inside the app's
+/// package where they are not.
+pub fn library_file() -> Result<PathBuf, String> {
+    let mut info = libc::Dl_info {
+        dli_fname: std::ptr::null(),
+        dli_fbase: std::ptr::null_mut(),
+        dli_sname: std::ptr::null(),
+        dli_saddr: std::ptr::null_mut(),
+    };
+    // SAFETY: an address of this library's own code, and a record the
+    // loader fills in; the name it gives lives as long as the library.
+    let found = unsafe { libc::dladdr(library_file as *const libc::c_void, &mut info) };
+    if found == 0 || info.dli_fname.is_null() {
+        return Err("the app's own library was not found by the loader".to_string());
     }
-    let _ = run_with(args, face);
-    0
+    // SAFETY: a C string of the loader's, checked not null above.
+    let name = unsafe { CStr::from_ptr(info.dli_fname) };
+    Ok(PathBuf::from(name.to_string_lossy().into_owned()))
 }
