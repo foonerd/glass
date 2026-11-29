@@ -2,6 +2,21 @@
 
 All notable changes to Glass are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.57] - 2026-11-29
+
+### Fixed
+
+- **The Android app shows a folder theme's gallery with its pictures.** On a remote with a theme from a folder on the device, the Themes gallery of the Android app listed the folder's themes by name alone, where a Linux or a Windows remote shows each with its preview. A remote draws those previews by starting the display a second time without a window, and an Android app cannot be started that way, so the app drew none and said nothing. The app now carries a small starter among its libraries, which Android lets an app run from there; it enters the app's own display for the drawing. The previews are drawn as on a desktop: one theme at a time, kept in the app's cache until the theme's `meters.txt` is newer, and shown on their cards as they land.
+- **A preview that has just been drawn reaches its card on a slow device too.** On a remote with a theme from a folder, the gallery's answer is given again each time a preview lands. Where that fell in the frame after another answer, the older answer was put over the newer one: the picture just drawn, or the answer to a new ask, was not seen until the gallery was opened again. On a fast machine the two hardly ever met; on a slow one the last preview of a folder regularly stayed off its card. The newest answer is now the one the face is given, on every kind of remote.
+
+### Changed
+
+- **The Android app's libraries are unpacked when it is installed.** Android lets an app run a program only from the folder its libraries are unpacked to, so the package no longer has them read from inside itself. The package is smaller to download for it, about 16 MB where it was 40. It installs over the app before it, and the settings stay.
+
+### Diagnostics
+
+Troubleshooting's line on a folder gallery without pictures now covers Android: the app's log says each drawing, and where one failed the exact reason, among them an app whose libraries were not unpacked and a starter that did not start. Find a problem and the sheet are as they were: a player cannot tell what an app on a phone drew.
+
 ## [0.11.56] - 2026-11-29
 
 ### Fixed
