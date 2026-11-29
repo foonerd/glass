@@ -154,6 +154,14 @@ enum Show {
 /// same picture, drawn the same (`standing`), the window holds the frame
 /// already and is given nothing. A player standing still with a clock on
 /// its screen then costs a frame a minute, not sixty a second.
+/// Whether a run tells the player which meter it shows: the display on the
+/// player's own screen alone. Not a remote, whose meter is its own, and not
+/// a headless run, which draws previews, a package or a frame for a file
+/// and holds no screen.
+fn says_what_it_shows(remote: bool, headless: bool) -> bool {
+    !remote && !headless
+}
+
 fn show_of(over: Over, was: Over, standing: bool) -> Show {
     if over.any() {
         if over == was && standing && !over.target {
@@ -718,9 +726,12 @@ fn session(
             }
         },
     };
-    // The player's own display says which meter it shows, so remotes that
-    // follow the player can show the same one; a remote says nothing.
-    let reports = remote.is_none();
+    // The display on the player's own screen says which meter it shows, so
+    // the remotes and the browser views that follow the player show the
+    // same one. A remote says nothing, and neither does a run that draws
+    // for no screen: the Manager's previews and the packager walk a theme's
+    // meters headless, and the player took each for the meter on show.
+    let reports = says_what_it_shows(remote.is_some(), headless);
     let theme_folder = std::path::Path::new(&skin.theme_dir)
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -2622,6 +2633,20 @@ fn memory_line(stores: &[(&'static str, usize)]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_the_display_on_the_players_screen_says_what_it_shows() {
+        use super::says_what_it_shows;
+        assert!(says_what_it_shows(false, false), "the player's own screen");
+        assert!(
+            !says_what_it_shows(true, false),
+            "a remote's meter is its own"
+        );
+        // The Manager's previews and the packager walk a theme's meters
+        // headless: none of them is the meter on show.
+        assert!(!says_what_it_shows(false, true), "a run for no screen");
+        assert!(!says_what_it_shows(true, true));
+    }
+
     #[test]
     fn the_launcher_says_when_an_x_server_is_the_displays_own() {
         for said in ["1", "true", " Yes ", "ON"] {
