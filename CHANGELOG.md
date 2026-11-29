@@ -2,6 +2,16 @@
 
 All notable changes to Glass are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.51] - 2026-11-29
+
+### Fixed
+
+- **A theme's preview in glass-evo's gallery of themes keeps the theme's own shape.** The gallery that the Themes tile opens over the theme drew every preview stretched into its card's box of 16 to 9, so a theme of another shape, 1480x320 or 800x480, looked distorted there, while the Manager's own cards showed the same pictures as they are. The preview now lies within its card in the theme's own shape, in the middle of the box, on the player's screen, on a remote and in a browser view. For it the renderer has a reader that lays a picture within a box in its own shape, `read_within`, beside the one that fills a box and the one that covers it, and the `face` module offers it to a face. Reported on the forum.
+
+### Diagnostics
+
+None needed: the fault was in how a picture is drawn, with no state for Find a problem to read; the sheet and Troubleshooting are as they were.
+
 ## [0.11.50] - 2026-11-24
 
 ### Added
