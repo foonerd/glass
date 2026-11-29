@@ -2347,6 +2347,13 @@ impl TapSource {
         self.channel.as_mut().is_some_and(|c| c.send(command))
     }
 
+    /// An answer to the face's `themes` ask that this display makes itself,
+    /// held as the player's would be: a remote that keeps a theme of its
+    /// own says which one it shows, or answers from a folder of its own.
+    pub fn answer_themes(&mut self, themes: lead::Themes) {
+        self.themes_held = Some(std::sync::Arc::new(themes));
+    }
+
     /// The configuration change the channel announced since the last call.
     pub fn take_config(&mut self) -> Option<ConfigSeen> {
         self.config_seen.take()
@@ -2772,6 +2779,20 @@ impl TapSource {
             .map(|item| item.art.clone())
             .collect();
         let files = self.themes_art.files_for(&wanted);
+        // An item that names no address keeps the file it came with: a
+        // preview this display made itself has nothing to be fetched.
+        let files: Vec<String> = held
+            .items
+            .iter()
+            .zip(files)
+            .map(|(item, file)| {
+                if item.art.is_empty() {
+                    item.art_file.clone()
+                } else {
+                    file
+                }
+            })
+            .collect();
         let same = held
             .items
             .iter()
@@ -4564,6 +4585,48 @@ mod tests {
 #[cfg(test)]
 mod browse_tests {
     use super::*;
+
+    /// An answer a display makes itself to the `themes` ask is held as the
+    /// player's is and replaces it; an item of it that names no address
+    /// keeps the file it came with, the same between frames.
+    #[test]
+    fn a_displays_own_themes_answer_is_held_and_keeps_the_files_it_came_with() {
+        let mut source = TapSource::new(8, 1.0).without_player();
+        assert!(source.poll().themes.is_none());
+        source.push_event(
+            decode_event(br#"{"kind":"themes","title":"Themes","folder":"","serial":3,"items":[{"title":"gold","folder":"1280x720_gold","on_show":true}]}"#)
+                .unwrap(),
+        );
+        let theirs = source.poll().themes.expect("the player's answer");
+        assert_eq!((theirs.serial, theirs.items.len()), (3, 1));
+        source.answer_themes(lead::Themes {
+            title: "Themes".into(),
+            folder: String::new(),
+            serial: 4,
+            items: vec![
+                lead::ThemeItem {
+                    title: "wide".into(),
+                    folder: "1280x400_wide".into(),
+                    art_file: "/cache/1280x400_wide/a.thumb.png".into(),
+                    ..Default::default()
+                },
+                lead::ThemeItem {
+                    title: "bare".into(),
+                    folder: "1280x400_bare".into(),
+                    ..Default::default()
+                },
+            ],
+        });
+        let ours = source.poll().themes.expect("this display's answer");
+        assert_eq!(ours.serial, 4, "it stands in the player's place");
+        assert_eq!(ours.items[0].art_file, "/cache/1280x400_wide/a.thumb.png");
+        assert_eq!(ours.items[1].art_file, "", "none came, none is made up");
+        let again = source.poll().themes.unwrap();
+        assert!(
+            std::sync::Arc::ptr_eq(&ours, &again),
+            "the same answer between frames"
+        );
+    }
 
     /// A browse answer reaches the snapshot as the player gave it, the
     /// same between frames, replaced by the next answer; an item without

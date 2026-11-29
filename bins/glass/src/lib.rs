@@ -154,6 +154,12 @@ enum Show {
 /// same picture, drawn the same (`standing`), the window holds the frame
 /// already and is given nothing. A player standing still with a clock on
 /// its screen then costs a frame a minute, not sixty a second.
+/// The name a snapshot's files carry for a meter, `<stem>.png` and
+/// `<stem>.thumb.png`: the meter's name, a slash in it made an underscore.
+pub(crate) fn snapshot_stem(meter: &str) -> String {
+    meter.replace('/', "_")
+}
+
 /// Whether a run tells the player which meter it shows: the display on the
 /// player's own screen alone. Not a remote, whose meter is its own, and not
 /// a headless run, which draws previews, a package or a frame for a file
@@ -1165,7 +1171,13 @@ fn session(
                 }
             }
         }
-        let input = source.poll();
+        let mut input = source.poll();
+        // A remote that keeps a theme of its own answers the face's
+        // gallery of themes for itself: the one on show is its own, and a
+        // folder's themes are its own list.
+        if let Some(remote) = remote.as_deref_mut() {
+            remote.themes_tick(&mut source, &mut input, &skin.name);
+        }
         // The picture of a video file the player plays, where the switch is
         // on and the meter on show gives it a box.
         #[cfg(not(target_os = "android"))]
@@ -1287,11 +1299,12 @@ fn session(
             remote.play_here_tick(&mut source, input.play_here.served);
         }
         // The face's commands go the way the theme's buttons go; Play
-        // here's are a remote's own and stay here.
+        // here's are a remote's own and stay here, and so are its words
+        // about themes on a remote that keeps a theme of its own.
         if let Some(face) = face.as_deref_mut() {
             for command in face.commands() {
                 if let Some(remote) = remote.as_deref_mut() {
-                    if remote.play_here_command(&command) {
+                    if remote.play_here_command(&command) || remote.theme_command(&command) {
                         continue;
                     }
                 }
@@ -1484,7 +1497,7 @@ fn session(
                         .unwrap_or_else(|| "theme".into());
                     let folder = std::path::Path::new(dir).join(theme);
                     let _ = std::fs::create_dir_all(&folder);
-                    let stem = skin.name.replace('/', "_");
+                    let stem = snapshot_stem(&skin.name);
                     let file = folder.join(format!("{stem}.png"));
                     // A snapshot is the screen without a backdrop: what the
                     // theme leaves clear shows the dark colour, not a hole.

@@ -12,6 +12,7 @@ use pane::{Anchor, Shown, Surface, WindowMode, WindowOptions};
 use std::process::ExitCode;
 
 use super::config::{Place, Player, RemoteConfig, ThemeChoice, WindowMode as ConfiguredMode};
+use super::gallery;
 use super::playhere;
 use super::RemoteApp;
 use crate::{session, Outcome, Run};
@@ -57,6 +58,9 @@ pub struct RemoteSession {
     unread_text: Option<std::path::PathBuf>,
     /// Play here: the player's sound on this machine while it is wanted.
     play_here: playhere::Run,
+    /// The face's gallery of themes where this remote keeps a theme of its
+    /// own: what is under way for it beside the frame loop.
+    gallery: gallery::Run,
 }
 
 struct ProbeRun {
@@ -193,6 +197,22 @@ impl RemoteSession {
     /// switch and volume): taken here, never sent to the player.
     pub fn play_here_command(&mut self, command: &intake::Command) -> bool {
         self.play_here.command(&self.app, command)
+    }
+
+    /// A command of the face's about themes that is this remote's own to
+    /// act on, since it keeps a theme of its own: its setting changes, as
+    /// from its page, and the player is never told. False on a remote that
+    /// follows the player, whose themes are the player's.
+    pub fn theme_command(&mut self, command: &intake::Command) -> bool {
+        self.gallery
+            .command(&self.app, &self.beacon.manager_url(), command)
+    }
+
+    /// Once a frame: the answer the face's gallery sees is this remote's
+    /// where it keeps a theme of its own, with `meter` the one on show.
+    pub fn themes_tick(&mut self, source: &mut TapSource, input: &mut lead::Input, meter: &str) {
+        let own = (!self.follow).then_some(self.theme.as_str());
+        self.gallery.tick(own, meter, source, input);
     }
 
     /// Once a frame: the player's sound here as wanted and served, the
@@ -1236,6 +1256,7 @@ pub fn remote_main(
             probe: None,
             unread_text,
             play_here: playhere::Run::new(app.config().play_here_device),
+            gallery: gallery::Run::new(&app.cache),
         };
         if let ThemeChoice::Own { meter, .. } | ThemeChoice::Local { meter, .. } = &player.theme {
             logline::say!(

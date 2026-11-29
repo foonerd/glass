@@ -8,6 +8,7 @@
 pub mod alsa;
 pub mod config;
 pub mod exit;
+pub mod gallery;
 pub mod playhere;
 pub mod run;
 pub mod signing;

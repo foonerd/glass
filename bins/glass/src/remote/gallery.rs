@@ -1,0 +1,1419 @@
+//! The face's gallery of themes, and its arrows on the themes, on a remote
+//! that keeps a theme of its own. A word of the face's about themes
+//! concerns the themes of the screen it is on. On a remote that follows
+//! the player those are the player's, and the word goes to the player as
+//! it came. On a remote that keeps one of the player's themes, or a theme
+//! from a folder on this machine, the word is this remote's to act on: its
+//! own setting changes, as from its page, and the player is never told.
+//!
+//! The words are the face's and stay as they are: `themes` asks for the
+//! themes or one theme's variants, `theme` picks a theme or one variant of
+//! it, or steps to the theme after or before. What a remote does with each
+//! is the table in `deed`.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::Duration;
+
+use intake::TapSource;
+use serde_json::Value;
+
+use super::config::{self, LocalTheme, MeterChoice, ThemeChoice};
+use super::RemoteApp;
+
+/// Whose themes a word of the face's concerns on this remote.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Whose {
+    /// The player's: this remote follows it.
+    Player,
+    /// One of the player's themes, kept as this remote's own.
+    Own,
+    /// A theme from a folder on this machine.
+    Folder,
+}
+
+pub fn whose(choice: &ThemeChoice) -> Whose {
+    match choice {
+        ThemeChoice::Follow { .. } => Whose::Player,
+        ThemeChoice::Own { .. } => Whose::Own,
+        ThemeChoice::Local { .. } => Whose::Folder,
+    }
+}
+
+/// A word of the face's about themes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Word {
+    /// The gallery's ask: the themes (`folder` empty) or one theme's
+    /// variants, under a serial its answer carries back.
+    Ask { folder: String, serial: u32 },
+    /// A pick: one variant of a theme, or the theme as a whole.
+    Pick {
+        folder: String,
+        meter: Option<String>,
+    },
+    /// The arrows on the themes: the one after (1) or before (-1).
+    Step(i32),
+}
+
+/// The word in a command of the face's, read as the player's plugin reads
+/// it; none for a command that is no word about themes, or names nothing.
+pub fn word(command: &intake::Command) -> Option<Word> {
+    let text = |v: &serde_json::Map<String, Value>, key: &str| {
+        v.get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string()
+    };
+    match command.name.as_str() {
+        "themes" => {
+            let v = command.value.as_ref().and_then(Value::as_object);
+            Some(Word::Ask {
+                folder: v.map(|v| text(v, "folder")).unwrap_or_default(),
+                serial: v
+                    .and_then(|v| v.get("serial"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0) as u32,
+            })
+        }
+        "theme" => match command.value.as_ref()? {
+            Value::String(said) => match said.trim().to_ascii_lowercase().as_str() {
+                "next" => Some(Word::Step(1)),
+                "previous" => Some(Word::Step(-1)),
+                _ => None,
+            },
+            Value::Object(v) => {
+                let folder = text(v, "folder");
+                if folder.is_empty() {
+                    return None;
+                }
+                let meter = Some(text(v, "meter")).filter(|m| !m.is_empty());
+                Some(Word::Pick { folder, meter })
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// What this remote does with a word of the face's about themes.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Deed {
+    /// The player's to act on: sent on as it came.
+    Player,
+    /// The folder on this machine is read and the ask answered here.
+    AnswerFolder { folder: String, serial: u32 },
+    /// This remote's own theme setting becomes this.
+    Set(ThemeChoice),
+    /// This remote's own theme moves to the one after or before it in the
+    /// list its themes come from.
+    Step(i32),
+    /// Taken here, and nothing changes: the pick is what stands.
+    Nothing,
+}
+
+/// The table: the remote's theme setting down, the face's word across.
+///
+/// | | ask | pick | step |
+/// |---|---|---|---|
+/// | follows the player | the player's | the player's | the player's |
+/// | an own theme of the player's | the player's list, marked here | set here | stepped here |
+/// | a theme from a folder here | answered here | set here | stepped here |
+pub fn deed(choice: &ThemeChoice, word: &Word) -> Deed {
+    match (whose(choice), word) {
+        (Whose::Player, _) | (Whose::Own, Word::Ask { .. }) => Deed::Player,
+        (Whose::Folder, Word::Ask { folder, serial }) => Deed::AnswerFolder {
+            folder: folder.clone(),
+            serial: *serial,
+        },
+        (_, Word::Pick { folder, meter }) => match picked(choice, folder, meter.as_deref()) {
+            Some(next) => Deed::Set(next),
+            None => Deed::Nothing,
+        },
+        (_, Word::Step(step)) => Deed::Step(*step),
+    }
+}
+
+/// The setting a pick makes of a remote's own: one variant alone, or the
+/// theme as a whole with all its meters at random at the pace this remote
+/// has. None where the remote follows the player, where the pick is what
+/// stands, and for the theme as a whole where it is the theme already, as
+/// the player leaves a theme that is on alone.
+pub fn picked(choice: &ThemeChoice, folder: &str, meter: Option<&str>) -> Option<ThemeChoice> {
+    let (now_folder, now_meter, local) = match choice {
+        ThemeChoice::Follow { .. } => return None,
+        ThemeChoice::Own { folder, meter } => (folder, meter, false),
+        ThemeChoice::Local { folder, meter } => (folder, meter, true),
+    };
+    let next_meter = match meter {
+        Some(name) => MeterChoice::Single {
+            name: name.to_string(),
+        },
+        None if now_folder == folder => return None,
+        None => MeterChoice::Random {
+            interval_s: now_meter.interval_s(),
+            on_title: now_meter.on_title(),
+        },
+    };
+    if now_folder == folder && *now_meter == next_meter {
+        return None;
+    }
+    let folder = folder.to_string();
+    Some(if local {
+        ThemeChoice::Local {
+            folder,
+            meter: next_meter,
+        }
+    } else {
+        ThemeChoice::Own {
+            folder,
+            meter: next_meter,
+        }
+    })
+}
+
+/// The theme a step goes to: the one after or before `current` in the
+/// list, round at either end; from a theme the list does not hold, the
+/// first going on and the last going back, as the player steps. None with
+/// nothing else to go to.
+pub fn stepped(folders: &[String], current: &str, step: i32) -> Option<String> {
+    let n = folders.len();
+    if n == 0 {
+        return None;
+    }
+    let to = match folders.iter().position(|f| f == current) {
+        Some(at) => (at as i64 + i64::from(step.signum())).rem_euclid(n as i64) as usize,
+        None if step >= 0 => 0,
+        None => n - 1,
+    };
+    (folders[to] != current).then(|| folders[to].clone())
+}
+
+/// An answer with this remote's own theme and meter as the ones on show,
+/// in place of the player's; none where it says so already.
+pub fn marked(themes: &lead::Themes, own: &str, meter: &str) -> Option<lead::Themes> {
+    let on_show: Vec<bool> = themes
+        .items
+        .iter()
+        .map(|item| {
+            if themes.folder.is_empty() {
+                item.folder == own
+            } else {
+                themes.folder == own && item.meter == meter
+            }
+        })
+        .collect();
+    if themes
+        .items
+        .iter()
+        .zip(&on_show)
+        .all(|(item, on)| item.on_show == *on)
+    {
+        return None;
+    }
+    let mut next = themes.clone();
+    for (item, on) in next.items.iter_mut().zip(on_show) {
+        item.on_show = on;
+    }
+    Some(next)
+}
+
+/// A theme's word on a tile, as the player's plugin words it: the folder
+/// without the size at its front, underscores as spaces.
+pub fn theme_word(folder: &str) -> String {
+    let digits = |s: &str| s.len() - s.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let named = (|| {
+        let wide = digits(folder);
+        let rest = folder[wide..].strip_prefix('x').filter(|_| wide > 0)?;
+        let high = digits(rest);
+        rest[high..].strip_prefix('_').filter(|_| high > 0)
+    })()
+    .unwrap_or(folder);
+    let word = named.replace('_', " ").trim().to_string();
+    if word.is_empty() {
+        folder.to_string()
+    } else {
+        word
+    }
+}
+
+/// The answer to an ask from the themes of a folder on this machine, in
+/// the shape the player's answer has: the themes with the first variant's
+/// picture and how many variants each has, or one theme's variants.
+/// `picture` gives the file of a theme's meter where this remote has one,
+/// else nothing. Which one is on show is marked as for every answer.
+pub fn folder_answer(
+    list: &[LocalTheme],
+    folder: &str,
+    serial: u32,
+    picture: &dyn Fn(&str, &str) -> String,
+) -> lead::Themes {
+    let items = if folder.is_empty() {
+        list.iter()
+            .map(|theme| {
+                let n = theme.meters.len();
+                lead::ThemeItem {
+                    title: theme_word(&theme.folder),
+                    subtitle: if n == 1 {
+                        "1 variant".to_string()
+                    } else {
+                        format!("{n} variants")
+                    },
+                    art_file: theme
+                        .meters
+                        .first()
+                        .map(|meter| picture(&theme.folder, meter))
+                        .unwrap_or_default(),
+                    folder: theme.folder.clone(),
+                    ..Default::default()
+                }
+            })
+            .collect()
+    } else {
+        list.iter()
+            .find(|theme| theme.folder == folder)
+            .map(|theme| {
+                theme
+                    .meters
+                    .iter()
+                    .map(|meter| lead::ThemeItem {
+                        title: meter.clone(),
+                        art_file: picture(folder, meter),
+                        folder: folder.to_string(),
+                        meter: meter.clone(),
+                        ..Default::default()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    lead::Themes {
+        title: if folder.is_empty() {
+            "Themes".to_string()
+        } else {
+            theme_word(folder)
+        },
+        folder: folder.to_string(),
+        items,
+        serial,
+    }
+}
+
+/// The folders of the player's themes that have meters, in the player's
+/// order, from its Manager: the list an own theme is stepped through, as
+/// the remote's page offers it.
+fn player_folders(manager: &str) -> Result<Vec<String>, String> {
+    let agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(8)))
+        .build()
+        .new_agent();
+    let value: Value = agent
+        .get(&format!("{manager}/api/themes"))
+        .call()
+        .map_err(|e| e.to_string())
+        .and_then(|mut r| r.body_mut().read_to_string().map_err(|e| e.to_string()))
+        .and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()))?;
+    Ok(folders_in(&value))
+}
+
+/// The theme folders in the Manager's answer, those without a meter left out.
+fn folders_in(value: &Value) -> Vec<String> {
+    value
+        .get("themes")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter(|t| t.get("empty").and_then(Value::as_bool) != Some(true))
+                .filter_map(|t| t.get("folder").and_then(Value::as_str))
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A setting in a line of the log.
+fn said(choice: &ThemeChoice) -> String {
+    match choice {
+        ThemeChoice::Follow { .. } => "the player's".to_string(),
+        ThemeChoice::Own { folder, meter } => format!("{folder}, meter {}", meter.meter_value()),
+        ThemeChoice::Local { folder, meter } => {
+            format!(
+                "{folder} (from this machine), meter {}",
+                meter.meter_value()
+            )
+        }
+    }
+}
+
+/// The setting kept as the remote's page keeps one: checked, written, and
+/// the session begun again with it.
+fn set(app: &RemoteApp, id: &str, next: ThemeChoice) {
+    let what = said(&next);
+    let kept = app.update(|config| {
+        if let Some(player) = config.players.get_mut(id) {
+            player.theme = next;
+        }
+    });
+    match kept {
+        Ok(_) => logline::say!(
+            Info,
+            "remotes",
+            "the face set this remote's own theme: {what}; the player is not told"
+        ),
+        Err(e) => logline::say!(
+            Warn,
+            "remotes",
+            "the face's theme was not taken ({what}): {e}"
+        ),
+    }
+}
+
+/// A folder read for an ask, off the frame loop.
+struct Read {
+    folder: String,
+    serial: u32,
+    templates: PathBuf,
+    list: Result<Vec<LocalTheme>, String>,
+}
+
+/// The last ask answered from the folder, kept to answer it again as its
+/// pictures land.
+struct Asked {
+    folder: String,
+    serial: u32,
+    templates: PathBuf,
+    list: Vec<LocalTheme>,
+    landed: u64,
+}
+
+/// The gallery of a session: what is under way off the frame loop.
+pub struct Run {
+    reading: Option<mpsc::Receiver<Read>>,
+    asked: Option<Asked>,
+    /// A step is finding its list: one at a time.
+    stepping: Arc<AtomicBool>,
+    previews: Previews,
+}
+
+impl Run {
+    pub fn new(cache: &Path) -> Self {
+        Run {
+            reading: None,
+            asked: None,
+            stepping: Arc::new(AtomicBool::new(false)),
+            previews: Previews::new(cache),
+        }
+    }
+
+    /// A command of the face's that is this remote's own word about
+    /// themes: taken here, never sent to the player. False for every other
+    /// command and on a remote that follows the player.
+    pub fn command(
+        &mut self,
+        app: &Arc<RemoteApp>,
+        manager: &str,
+        command: &intake::Command,
+    ) -> bool {
+        let Some(word) = word(command) else {
+            return false;
+        };
+        let config = app.config();
+        let Some((id, player)) = config.player() else {
+            return false;
+        };
+        let (id, choice) = (id.to_string(), player.theme.clone());
+        let dir = config.themes_dir.clone().unwrap_or_default();
+        match deed(&choice, &word) {
+            Deed::Player => false,
+            Deed::Nothing => true,
+            Deed::Set(next) => {
+                set(app, &id, next);
+                true
+            }
+            Deed::AnswerFolder { folder, serial } => {
+                self.read(dir, folder, serial);
+                true
+            }
+            Deed::Step(step) => {
+                self.step(app, id, choice, dir, manager.to_string(), step);
+                true
+            }
+        }
+    }
+
+    /// The folder read beside the frame loop: a share may be slow.
+    fn read(&mut self, dir: String, folder: String, serial: u32) {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let (templates, _) = config::local_roots(&dir);
+            let _ = tx.send(Read {
+                folder,
+                serial,
+                templates,
+                list: config::local_themes(&dir),
+            });
+        });
+        // A newer ask stands in an older one's place; its read is let go.
+        self.reading = Some(rx);
+    }
+
+    /// The step found beside the frame loop: the player's list is asked
+    /// of its Manager, the folder's is read.
+    fn step(
+        &mut self,
+        app: &Arc<RemoteApp>,
+        id: String,
+        choice: ThemeChoice,
+        dir: String,
+        manager: String,
+        step: i32,
+    ) {
+        if self.stepping.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let (busy, app) = (self.stepping.clone(), app.clone());
+        std::thread::spawn(move || {
+            let (current, folders) = match &choice {
+                ThemeChoice::Follow { .. } => (String::new(), Ok(Vec::new())),
+                ThemeChoice::Own { folder, .. } => (folder.clone(), player_folders(&manager)),
+                ThemeChoice::Local { folder, .. } => (
+                    folder.clone(),
+                    config::local_themes(&dir).map(|list| {
+                        list.into_iter()
+                            .filter(|t| !t.meters.is_empty())
+                            .map(|t| t.folder)
+                            .collect()
+                    }),
+                ),
+            };
+            match folders {
+                Ok(folders) => {
+                    let next =
+                        stepped(&folders, &current, step).and_then(|to| picked(&choice, &to, None));
+                    match next {
+                        Some(next) => set(&app, &id, next),
+                        None => logline::say!(
+                            Info,
+                            "remotes",
+                            "the face's step on the themes: no other theme to go to from {current}"
+                        ),
+                    }
+                }
+                Err(e) => logline::say!(
+                    Warn,
+                    "remotes",
+                    "the face's step on the themes: the list could not be had: {e}"
+                ),
+            }
+            busy.store(false, Ordering::Release);
+        });
+    }
+
+    /// Once a frame on a remote that keeps a theme of its own (`own`, its
+    /// folder; none where it follows the player, and nothing is done): a
+    /// folder read is answered, an answer from the folder is given again
+    /// as its pictures land, and in the answer the face is about to see
+    /// the theme and the meter on show are this remote's.
+    pub fn tick(
+        &mut self,
+        own: Option<&str>,
+        meter: &str,
+        source: &mut TapSource,
+        input: &mut lead::Input,
+    ) {
+        let Some(own) = own else {
+            return;
+        };
+        let read = match self.reading.as_ref().map(mpsc::Receiver::try_recv) {
+            Some(Ok(read)) => Some(read),
+            Some(Err(mpsc::TryRecvError::Empty)) | None => None,
+            Some(Err(mpsc::TryRecvError::Disconnected)) => {
+                self.reading = None;
+                None
+            }
+        };
+        if let Some(read) = read {
+            self.reading = None;
+            self.answer(read, source);
+        }
+        let Run {
+            asked, previews, ..
+        } = self;
+        if let Some(asked) = asked.as_mut() {
+            let landed = previews.landed();
+            if landed != asked.landed {
+                asked.landed = landed;
+                source.answer_themes(folder_answer(
+                    &asked.list,
+                    &asked.folder,
+                    asked.serial,
+                    &|theme, meter| previews.picture(&asked.templates, theme, meter),
+                ));
+            }
+        }
+        if let Some(mine) = input
+            .themes
+            .as_ref()
+            .and_then(|held| marked(held, own, meter))
+        {
+            source.answer_themes(mine.clone());
+            input.themes = Some(Arc::new(mine));
+        }
+    }
+
+    /// The folder's answer to an ask, given at once with the pictures
+    /// there are; the ones missing are asked of the previews.
+    fn answer(&mut self, read: Read, source: &mut TapSource) {
+        let list = match read.list {
+            Ok(list) => list,
+            Err(e) => {
+                logline::say!(
+                    Warn,
+                    "remotes",
+                    "the themes of this machine's folder could not be read: {e}"
+                );
+                self.asked = None;
+                // An empty answer, so the gallery does not wait for one.
+                source.answer_themes(folder_answer(&[], &read.folder, read.serial, &|_, _| {
+                    String::new()
+                }));
+                return;
+            }
+        };
+        let previews = &mut self.previews;
+        if read.folder.is_empty() {
+            for theme in &list {
+                if let Some(first) = theme.meters.first() {
+                    if previews
+                        .fresh(&read.templates, &theme.folder, first)
+                        .is_none()
+                    {
+                        previews.want(&read.templates, &theme.folder, Some(first));
+                    }
+                }
+            }
+        } else if let Some(theme) = list.iter().find(|t| t.folder == read.folder) {
+            if theme
+                .meters
+                .iter()
+                .any(|m| previews.fresh(&read.templates, &theme.folder, m).is_none())
+            {
+                previews.want(&read.templates, &theme.folder, None);
+            }
+        }
+        source.answer_themes(folder_answer(
+            &list,
+            &read.folder,
+            read.serial,
+            &|theme, meter| previews.picture(&read.templates, theme, meter),
+        ));
+        self.asked = Some(Asked {
+            folder: read.folder,
+            serial: read.serial,
+            templates: read.templates,
+            list,
+            landed: previews.landed(),
+        });
+    }
+}
+
+/// How wide a preview is drawn, and how long a meter settles before its
+/// picture is taken: as the player's Manager draws its own.
+const THUMB_WIDTH: &str = "320";
+const SETTLE_SECONDS: &str = "0.5";
+/// How long the drawing of one theme's previews may take.
+const DRAW_WITHIN: Duration = Duration::from_secs(180);
+
+/// The file a meter's preview is kept in, by the name the display gives a
+/// snapshot's thumbnail.
+fn thumb_name(meter: &str) -> String {
+    format!("{}.thumb.png", crate::snapshot_stem(meter))
+}
+
+/// A short stable key for a folder's path (FNV-1a).
+fn key_of(path: &Path) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in path.to_string_lossy().bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+/// One theme's previews to draw: all of its meters, or one.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Job {
+    templates: PathBuf,
+    theme: String,
+    meter: Option<String>,
+}
+
+/// The previews of a folder's themes, which no player draws: this remote
+/// draws them as the player's Manager draws its own, by starting this
+/// program without a window on the theme, one theme at a time, and keeps
+/// them in its cache. A preview is fresh while it is not older than the
+/// theme's `meters.txt`; those of another version of this program are
+/// removed. Not on Android, where an app cannot start itself again: the
+/// gallery shows the names there.
+struct Previews {
+    /// `<cache>/local-previews`.
+    root: PathBuf,
+    /// Grows with every drawing that ended, for the answer to be given again.
+    landed: Arc<AtomicU64>,
+    /// What is asked for and not drawn yet, and what failed this session.
+    known: Arc<Mutex<HashSet<Job>>>,
+    jobs: Option<mpsc::Sender<Job>>,
+}
+
+impl Previews {
+    fn new(cache: &Path) -> Self {
+        Previews {
+            root: cache.join("local-previews"),
+            landed: Arc::new(AtomicU64::new(0)),
+            known: Arc::new(Mutex::new(HashSet::new())),
+            jobs: None,
+        }
+    }
+
+    fn landed(&self) -> u64 {
+        self.landed.load(Ordering::Acquire)
+    }
+
+    /// Where the previews of a folder's themes are kept by this version.
+    fn dir(&self, templates: &Path) -> PathBuf {
+        self.root.join(format!(
+            "{}-{}",
+            env!("CARGO_PKG_VERSION"),
+            key_of(templates)
+        ))
+    }
+
+    /// A meter's preview where there is one not older than the theme's text.
+    fn fresh(&self, templates: &Path, theme: &str, meter: &str) -> Option<PathBuf> {
+        let file = self.dir(templates).join(theme).join(thumb_name(meter));
+        let drawn = std::fs::metadata(&file).and_then(|m| m.modified()).ok()?;
+        let text = std::fs::metadata(templates.join(theme).join("meters.txt"))
+            .and_then(|m| m.modified())
+            .ok()?;
+        (drawn >= text).then_some(file)
+    }
+
+    /// The preview's file for an answer, or nothing.
+    fn picture(&self, templates: &Path, theme: &str, meter: &str) -> String {
+        self.fresh(templates, theme, meter)
+            .map(|file| file.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+
+    /// Ask for a theme's previews, all or one meter's: drawn in turn beside
+    /// the frame loop; what is asked already, or failed this session, is
+    /// not asked again.
+    fn want(&mut self, templates: &Path, theme: &str, meter: Option<&str>) {
+        if cfg!(target_os = "android") {
+            return;
+        }
+        let job = Job {
+            templates: templates.to_path_buf(),
+            theme: theme.to_string(),
+            meter: meter.map(str::to_string),
+        };
+        let new = self
+            .known
+            .lock()
+            .map(|mut known| known.insert(job.clone()))
+            .unwrap_or(false);
+        if !new {
+            return;
+        }
+        let jobs = self.jobs.get_or_insert_with(|| {
+            let (tx, rx) = mpsc::channel::<Job>();
+            let (root, landed, known) =
+                (self.root.clone(), self.landed.clone(), self.known.clone());
+            let keep = format!("{}-", env!("CARGO_PKG_VERSION"));
+            std::thread::spawn(move || {
+                forget_others(&root, &keep);
+                for job in rx {
+                    let dir = root.join(format!("{keep}{}", key_of(&job.templates)));
+                    match draw(&job, &dir) {
+                        Ok(n) => {
+                            logline::say!(
+                                Info,
+                                "remotes",
+                                "previews: {n} drawn of {} for the gallery",
+                                job.theme
+                            );
+                            if let Ok(mut known) = known.lock() {
+                                known.remove(&job);
+                            }
+                        }
+                        // A theme that cannot be drawn stays known: not
+                        // tried again while this session lasts.
+                        Err(e) => logline::say!(
+                            Warn,
+                            "remotes",
+                            "previews: {} could not be drawn: {e}",
+                            job.theme
+                        ),
+                    }
+                    landed.fetch_add(1, Ordering::AcqRel);
+                }
+            });
+            tx
+        });
+        let _ = jobs.send(job);
+    }
+}
+
+/// The previews another version of this program drew are removed.
+fn forget_others(root: &Path, keep: &str) {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !entry.file_name().to_string_lossy().starts_with(keep) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// One theme's previews drawn into `dir/<theme>`: this program started
+/// without a window on the theme, as the player's Manager starts the
+/// display for its previews; the thumbnails it wrote are moved in place.
+/// The session's home is this process's own environment, so the theme is
+/// found under the folder the session shows from, with its fonts.
+fn draw(job: &Job, dir: &Path) -> Result<usize, String> {
+    let work = dir.join(format!(".work-{}", job.theme));
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
+    let work_text = work.to_string_lossy().into_owned();
+    let mut args = vec![
+        "--headless",
+        "--snapshot",
+        work_text.as_str(),
+        "--thumb",
+        THUMB_WIDTH,
+        "--theme",
+        job.theme.as_str(),
+        "--settle",
+        SETTLE_SECONDS,
+    ];
+    if let Some(meter) = job.meter.as_deref() {
+        args.extend(["--meter", meter]);
+    }
+    let ran = run_self(&args, DRAW_WITHIN);
+    let moved = ran.and_then(|()| {
+        let target = dir.join(&job.theme);
+        std::fs::create_dir_all(&target).map_err(|e| format!("{}: {e}", target.display()))?;
+        let mut n = 0;
+        for entry in std::fs::read_dir(work.join(&job.theme))
+            .map_err(|_| "the drawing wrote no pictures".to_string())?
+            .flatten()
+        {
+            let name = entry.file_name();
+            if name.to_string_lossy().ends_with(".thumb.png")
+                && std::fs::rename(entry.path(), target.join(&name)).is_ok()
+            {
+                n += 1;
+            }
+        }
+        if n == 0 {
+            return Err("the drawing wrote no pictures".to_string());
+        }
+        Ok(n)
+    });
+    let _ = std::fs::remove_dir_all(&work);
+    moved
+}
+
+/// This program started again with `args`, its streams on /dev/null, and
+/// waited for; ended where it takes longer than `within`. Through
+/// `posix_spawn` directly, as the upgrade's try of a new binary is: the
+/// standard library's spawn refers to glibc 2.39's `pidfd_spawnp`, which a
+/// player's or an older desktop's glibc does not have.
+#[cfg(all(unix, not(target_os = "android")))]
+fn run_self(args: &[&str], within: Duration) -> Result<(), String> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    extern "C" {
+        static environ: *const *mut libc::c_char;
+    }
+    let exe = std::env::current_exe().map_err(|e| format!("this program's own path: {e}"))?;
+    let c = |bytes: &[u8]| CString::new(bytes).map_err(|e| e.to_string());
+    let program = c(exe.as_os_str().as_bytes())?;
+    let args_c: Vec<CString> = args
+        .iter()
+        .map(|a| c(a.as_bytes()))
+        .collect::<Result<_, _>>()?;
+    let mut argv: Vec<*mut libc::c_char> = std::iter::once(&program)
+        .chain(args_c.iter())
+        .map(|a| a.as_ptr() as *mut libc::c_char)
+        .collect();
+    argv.push(std::ptr::null_mut());
+    let null = c(b"/dev/null")?;
+    let mut pid: libc::pid_t = 0;
+    // SAFETY: every pointer handed over lives until the call returns, the
+    // argument array ends with a null, and posix_spawn reads and does not
+    // keep them; the file actions are made and destroyed here.
+    let rc = unsafe {
+        let mut actions: libc::posix_spawn_file_actions_t = std::mem::zeroed();
+        libc::posix_spawn_file_actions_init(&mut actions);
+        for (fd, flags) in [
+            (0, libc::O_RDONLY),
+            (1, libc::O_WRONLY),
+            (2, libc::O_WRONLY),
+        ] {
+            libc::posix_spawn_file_actions_addopen(&mut actions, fd, null.as_ptr(), flags, 0);
+        }
+        let rc = libc::posix_spawn(
+            &mut pid,
+            program.as_ptr(),
+            &actions,
+            std::ptr::null(),
+            argv.as_ptr(),
+            environ,
+        );
+        libc::posix_spawn_file_actions_destroy(&mut actions);
+        rc
+    };
+    if rc != 0 {
+        return Err(format!(
+            "this program does not start again: {}",
+            std::io::Error::from_raw_os_error(rc)
+        ));
+    }
+    let started = std::time::Instant::now();
+    let mut status = 0;
+    loop {
+        // SAFETY: waiting on the child started above.
+        let done = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+        if done == pid {
+            break;
+        }
+        if done < 0 {
+            return Err("the drawing could not be waited for".to_string());
+        }
+        if started.elapsed() >= within {
+            // SAFETY: ending and reaping the child started above.
+            unsafe {
+                libc::kill(pid, libc::SIGKILL);
+                libc::waitpid(pid, &mut status, 0);
+            }
+            return Err("the drawing did not end in time".to_string());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    if libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0 {
+        Ok(())
+    } else {
+        Err("the drawing ended in failure".to_string())
+    }
+}
+
+/// On Windows the standard library's own spawn serves: there is no glibc
+/// to be newer than the machine's. No console window opens.
+#[cfg(windows)]
+fn run_self(args: &[&str], within: Duration) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let exe = std::env::current_exe().map_err(|e| format!("this program's own path: {e}"))?;
+    let mut child = std::process::Command::new(exe)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|e| format!("this program does not start again: {e}"))?;
+    let started = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(_)) => return Err("the drawing ended in failure".to_string()),
+            Ok(None) => {}
+            Err(e) => return Err(format!("the drawing could not be waited for: {e}")),
+        }
+        if started.elapsed() >= within {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("the drawing did not end in time".to_string());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[cfg(not(any(windows, all(unix, not(target_os = "android")))))]
+fn run_self(_args: &[&str], _within: Duration) -> Result<(), String> {
+    Err("this program cannot start itself again on this system".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn command(name: &str, value: Value) -> intake::Command {
+        intake::Command::with(name, value)
+    }
+
+    fn follow() -> ThemeChoice {
+        ThemeChoice::Follow { same_meter: true }
+    }
+
+    fn own(folder: &str, meter: MeterChoice) -> ThemeChoice {
+        ThemeChoice::Own {
+            folder: folder.into(),
+            meter,
+        }
+    }
+
+    fn local(folder: &str, meter: MeterChoice) -> ThemeChoice {
+        ThemeChoice::Local {
+            folder: folder.into(),
+            meter,
+        }
+    }
+
+    fn random(interval_s: u32, on_title: bool) -> MeterChoice {
+        MeterChoice::Random {
+            interval_s,
+            on_title,
+        }
+    }
+
+    fn one(name: &str) -> MeterChoice {
+        MeterChoice::Single { name: name.into() }
+    }
+
+    #[test]
+    fn the_faces_words_about_themes_are_read_as_the_player_reads_them() {
+        assert_eq!(
+            word(&command(
+                "themes",
+                serde_json::json!({ "folder": "", "serial": 7 })
+            )),
+            Some(Word::Ask {
+                folder: String::new(),
+                serial: 7
+            })
+        );
+        assert_eq!(
+            word(&command(
+                "themes",
+                serde_json::json!({ "folder": "1280x720_gold", "serial": 8 })
+            )),
+            Some(Word::Ask {
+                folder: "1280x720_gold".into(),
+                serial: 8
+            })
+        );
+        assert_eq!(
+            word(&intake::Command::new("themes")),
+            Some(Word::Ask {
+                folder: String::new(),
+                serial: 0
+            }),
+            "an ask that names nothing asks for the themes"
+        );
+        assert_eq!(
+            word(&command(
+                "theme",
+                serde_json::json!({ "folder": "a", "meter": "m" })
+            )),
+            Some(Word::Pick {
+                folder: "a".into(),
+                meter: Some("m".into())
+            })
+        );
+        for whole in [
+            serde_json::json!({ "folder": "a" }),
+            serde_json::json!({ "folder": "a", "meter": "" }),
+        ] {
+            assert_eq!(
+                word(&command("theme", whole)),
+                Some(Word::Pick {
+                    folder: "a".into(),
+                    meter: None
+                })
+            );
+        }
+        assert_eq!(
+            word(&command("theme", serde_json::json!("next"))),
+            Some(Word::Step(1))
+        );
+        assert_eq!(
+            word(&command("theme", serde_json::json!(" Previous "))),
+            Some(Word::Step(-1))
+        );
+        // No word about themes: where they went, they go.
+        assert_eq!(word(&command("theme", serde_json::json!("sideways"))), None);
+        assert_eq!(
+            word(&command("theme", serde_json::json!({ "meter": "m" }))),
+            None
+        );
+        assert_eq!(word(&command("theme", serde_json::json!(3))), None);
+        assert_eq!(word(&intake::Command::new("theme")), None);
+        assert_eq!(word(&intake::Command::new("meter.next")), None);
+        assert_eq!(word(&command("volume", serde_json::json!(40))), None);
+    }
+
+    #[test]
+    fn a_remote_that_follows_the_player_leaves_every_word_to_the_player() {
+        let words = [
+            Word::Ask {
+                folder: String::new(),
+                serial: 1,
+            },
+            Word::Ask {
+                folder: "a".into(),
+                serial: 2,
+            },
+            Word::Pick {
+                folder: "a".into(),
+                meter: Some("m".into()),
+            },
+            Word::Pick {
+                folder: "a".into(),
+                meter: None,
+            },
+            Word::Step(1),
+            Word::Step(-1),
+        ];
+        for choice in [follow(), ThemeChoice::Follow { same_meter: false }] {
+            for word in &words {
+                assert_eq!(deed(&choice, word), Deed::Player, "{choice:?} {word:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_remote_with_a_theme_of_its_own_acts_on_itself_and_never_tells_the_player() {
+        let ask = Word::Ask {
+            folder: "b".into(),
+            serial: 5,
+        };
+        // The player's list is the list of an own theme: the player answers.
+        assert_eq!(deed(&own("a", random(90, true)), &ask), Deed::Player);
+        // The folder's list is this machine's: answered here.
+        assert_eq!(
+            deed(&local("a", random(90, true)), &ask),
+            Deed::AnswerFolder {
+                folder: "b".into(),
+                serial: 5
+            }
+        );
+        for (choice, kind) in [
+            (own("a", random(90, true)), "own"),
+            (local("a", random(90, true)), "folder"),
+        ] {
+            let keeps_kind = |next: &ThemeChoice| whose(next) == whose(&choice);
+            // A variant: that theme with that one meter.
+            let Deed::Set(next) = deed(
+                &choice,
+                &Word::Pick {
+                    folder: "b".into(),
+                    meter: Some("m".into()),
+                },
+            ) else {
+                panic!("{kind}: a variant picked is set here");
+            };
+            assert!(keeps_kind(&next), "{kind}: the setting's kind stays");
+            assert_eq!(
+                said(&next).replace(" (from this machine)", ""),
+                "b, meter m"
+            );
+            // The theme as a whole: all its meters at this remote's pace.
+            let Deed::Set(next) = deed(
+                &choice,
+                &Word::Pick {
+                    folder: "b".into(),
+                    meter: None,
+                },
+            ) else {
+                panic!("{kind}: a theme applied is set here");
+            };
+            assert!(keeps_kind(&next));
+            match &next {
+                ThemeChoice::Own { folder, meter } | ThemeChoice::Local { folder, meter } => {
+                    assert_eq!(folder, "b");
+                    assert_eq!(meter, &random(90, true), "{kind}: the pace is kept");
+                }
+                ThemeChoice::Follow { .. } => panic!("{kind}: never the player's"),
+            }
+            // The theme it has already, as a whole: nothing, as on the player.
+            assert_eq!(
+                deed(
+                    &choice,
+                    &Word::Pick {
+                        folder: "a".into(),
+                        meter: None
+                    }
+                ),
+                Deed::Nothing
+            );
+            // The arrows on the themes step here.
+            assert_eq!(deed(&choice, &Word::Step(1)), Deed::Step(1));
+            assert_eq!(deed(&choice, &Word::Step(-1)), Deed::Step(-1));
+        }
+    }
+
+    #[test]
+    fn a_pick_sets_one_variant_or_the_whole_theme_and_what_stands_is_left() {
+        // One meter of the theme it has: the theme stays, the meter is set.
+        assert_eq!(
+            picked(&own("a", random(60, false)), "a", Some("m")),
+            Some(own("a", one("m")))
+        );
+        // The same variant again: nothing to do.
+        assert_eq!(picked(&own("a", one("m")), "a", Some("m")), None);
+        // Another variant of the same theme.
+        assert_eq!(
+            picked(&local("a", one("m")), "a", Some("n")),
+            Some(local("a", one("n")))
+        );
+        // Another theme as a whole, from one meter: at random, the pace as
+        // it comes, since one meter has none.
+        assert_eq!(
+            picked(&own("a", one("m")), "b", None),
+            Some(own("b", MeterChoice::default()))
+        );
+        // From a list: the list's names are another theme's, its pace stays.
+        let list = MeterChoice::List {
+            names: vec!["m".into(), "n".into()],
+            interval_s: 120,
+            on_title: true,
+        };
+        assert_eq!(
+            picked(&local("a", list), "b", None),
+            Some(local("b", random(120, true)))
+        );
+        // A remote that follows has no theme of its own to set.
+        assert_eq!(picked(&follow(), "b", Some("m")), None);
+        assert_eq!(picked(&follow(), "b", None), None);
+    }
+
+    #[test]
+    fn a_step_goes_round_the_list_and_in_from_outside_it() {
+        let list: Vec<String> = ["a", "b", "c"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(stepped(&list, "a", 1).as_deref(), Some("b"));
+        assert_eq!(stepped(&list, "c", 1).as_deref(), Some("a"), "round");
+        assert_eq!(stepped(&list, "a", -1).as_deref(), Some("c"), "round");
+        assert_eq!(stepped(&list, "b", -1).as_deref(), Some("a"));
+        // A theme the list does not hold: the first going on, the last back.
+        assert_eq!(stepped(&list, "gone", 1).as_deref(), Some("a"));
+        assert_eq!(stepped(&list, "gone", -1).as_deref(), Some("c"));
+        // Nothing else to go to.
+        assert_eq!(stepped(&list[..1], "a", 1), None);
+        assert_eq!(stepped(&[], "a", 1), None);
+    }
+
+    fn item(folder: &str, meter: &str, on_show: bool) -> lead::ThemeItem {
+        lead::ThemeItem {
+            folder: folder.into(),
+            meter: meter.into(),
+            on_show,
+            art_file: format!("/kept/{folder}/{meter}"),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_one_on_show_in_an_answer_is_this_remotes_not_the_players() {
+        // The themes: the player shows a, this remote keeps b.
+        let themes = lead::Themes {
+            title: "Themes".into(),
+            folder: String::new(),
+            serial: 4,
+            items: vec![item("a", "", true), item("b", "", false)],
+        };
+        let mine = marked(&themes, "b", "m").expect("the marks move");
+        assert_eq!(
+            mine.items.iter().map(|i| i.on_show).collect::<Vec<_>>(),
+            [false, true]
+        );
+        assert_eq!(
+            (mine.serial, mine.items[1].art_file.as_str()),
+            (4, "/kept/b/"),
+            "nothing else of the answer moves"
+        );
+        assert_eq!(marked(&mine, "b", "m"), None, "it says so already");
+        // The variants of this remote's theme: its own meter.
+        let variants = lead::Themes {
+            title: "b".into(),
+            folder: "b".into(),
+            serial: 5,
+            items: vec![item("b", "m", false), item("b", "n", true)],
+        };
+        let mine = marked(&variants, "b", "m").expect("the marks move");
+        assert_eq!(
+            mine.items.iter().map(|i| i.on_show).collect::<Vec<_>>(),
+            [true, false]
+        );
+        // The variants of another theme: none of them is on show here,
+        // whatever the player shows.
+        let others = lead::Themes {
+            title: "a".into(),
+            folder: "a".into(),
+            serial: 6,
+            items: vec![item("a", "m", true)],
+        };
+        assert!(!marked(&others, "b", "m").unwrap().items[0].on_show);
+    }
+
+    #[test]
+    fn a_themes_word_is_its_folder_without_the_size_as_the_player_words_it() {
+        assert_eq!(theme_word("1280x720_glass_theatre"), "glass theatre");
+        assert_eq!(theme_word("1920x1080_g5_CdTouch"), "g5 CdTouch");
+        assert_eq!(theme_word("my_theme"), "my theme");
+        assert_eq!(theme_word("1280x720"), "1280x720", "no name after the size");
+        assert_eq!(theme_word("1280x720_"), "1280x720_", "an empty word");
+        assert_eq!(theme_word("x720_a"), "x720 a", "no width, no size");
+        assert_eq!(theme_word("12x_a"), "12x a", "no height, no size");
+    }
+
+    fn theme(folder: &str, meters: &[&str]) -> LocalTheme {
+        LocalTheme {
+            folder: folder.into(),
+            meters: meters.iter().map(|m| m.to_string()).collect(),
+            spectrum: false,
+            width: None,
+            height: None,
+            problem: None,
+        }
+    }
+
+    #[test]
+    fn a_folders_answer_has_the_shape_of_the_players() {
+        let list = [
+            theme("1280x400_wide", &["blue", "red"]),
+            theme("1280x720_one", &["only"]),
+            theme("1280x720_unread", &[]),
+        ];
+        let picture = |theme: &str, meter: &str| {
+            if theme == "1280x400_wide" {
+                format!("/p/{theme}/{meter}")
+            } else {
+                String::new()
+            }
+        };
+        let themes = folder_answer(&list, "", 9, &picture);
+        assert_eq!(
+            (themes.title.as_str(), themes.folder.as_str(), themes.serial),
+            ("Themes", "", 9)
+        );
+        let rows: Vec<_> = themes
+            .items
+            .iter()
+            .map(|i| {
+                (
+                    i.title.as_str(),
+                    i.subtitle.as_str(),
+                    i.folder.as_str(),
+                    i.art_file.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (
+                    "wide",
+                    "2 variants",
+                    "1280x400_wide",
+                    "/p/1280x400_wide/blue"
+                ),
+                ("one", "1 variant", "1280x720_one", ""),
+                ("unread", "0 variants", "1280x720_unread", ""),
+            ]
+        );
+        assert!(themes
+            .items
+            .iter()
+            .all(|i| i.art.is_empty() && i.meter.is_empty() && !i.on_show));
+        // One theme's variants.
+        let variants = folder_answer(&list, "1280x400_wide", 10, &picture);
+        assert_eq!(
+            (
+                variants.title.as_str(),
+                variants.folder.as_str(),
+                variants.serial
+            ),
+            ("wide", "1280x400_wide", 10)
+        );
+        let rows: Vec<_> = variants
+            .items
+            .iter()
+            .map(|i| (i.title.as_str(), i.meter.as_str(), i.art_file.as_str()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("blue", "blue", "/p/1280x400_wide/blue"),
+                ("red", "red", "/p/1280x400_wide/red")
+            ]
+        );
+        // A theme the folder does not hold: an answer with nothing in it.
+        assert!(folder_answer(&list, "gone", 11, &picture).items.is_empty());
+    }
+
+    #[test]
+    fn the_players_list_leaves_out_themes_without_a_meter() {
+        let value = serde_json::json!({ "themes": [
+            { "folder": "a", "meters": ["m"] },
+            { "folder": "bare", "meters": [], "empty": true },
+            { "folder": "b", "meters": ["n"], "empty": false },
+        ]});
+        assert_eq!(folders_in(&value), ["a", "b"]);
+        assert!(folders_in(&serde_json::json!({})).is_empty());
+    }
+
+    #[test]
+    fn a_preview_is_fresh_until_the_themes_text_is_newer() {
+        let base = std::env::temp_dir().join(format!("glass-gallery-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let templates = base.join("themes");
+        let text = templates.join("1280x400_wide").join("meters.txt");
+        std::fs::create_dir_all(text.parent().unwrap()).unwrap();
+        std::fs::write(&text, "[blue]\n").unwrap();
+        let previews = Previews::new(&base.join("cache"));
+        assert_eq!(previews.fresh(&templates, "1280x400_wide", "blue"), None);
+        assert_eq!(previews.picture(&templates, "1280x400_wide", "blue"), "");
+        // Drawn after the text: fresh, by the snapshot's own file name.
+        let file = previews
+            .dir(&templates)
+            .join("1280x400_wide")
+            .join("a_b.thumb.png");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, b"png").unwrap();
+        assert_eq!(
+            previews.fresh(&templates, "1280x400_wide", "a/b"),
+            Some(file.clone()),
+            "a meter's name with a slash is kept as the display names it"
+        );
+        // The text written again later: the preview is stale.
+        let later = std::time::SystemTime::now() + Duration::from_secs(3600);
+        std::fs::File::options()
+            .write(true)
+            .open(&text)
+            .and_then(|f| f.set_modified(later))
+            .unwrap();
+        assert_eq!(previews.fresh(&templates, "1280x400_wide", "a/b"), None);
+        // Another folder's previews are kept apart, by this version.
+        assert_ne!(previews.dir(&templates), previews.dir(&base.join("other")));
+        assert!(previews
+            .dir(&templates)
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with(concat!(env!("CARGO_PKG_VERSION"), "-")));
+        // Another version's previews go.
+        let old = base.join("cache").join("local-previews").join("0.0.1-abc");
+        std::fs::create_dir_all(&old).unwrap();
+        forget_others(
+            &base.join("cache").join("local-previews"),
+            concat!(env!("CARGO_PKG_VERSION"), "-"),
+        );
+        assert!(!old.exists() && file.exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}
