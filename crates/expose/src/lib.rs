@@ -423,6 +423,36 @@ pub fn read_covering(path: &Path, w: u32, h: u32) -> Option<Frame> {
     })
 }
 
+/// A picture file made to lie within `w` by `h`: scaled, keeping its shape,
+/// until it reaches the box one way and stays inside it the other. The frame
+/// that comes back has the picture's own shape, so it may be narrower or
+/// lower than the box, and whoever draws it places it. A theme's preview on
+/// a card. None where the file is no picture.
+pub fn read_within(path: &Path, w: u32, h: u32) -> Option<Frame> {
+    let (w, h) = (w.max(1), h.max(1));
+    let image = decode_oriented(&read_file(path)?).ok()?.into_rgba8();
+    let (iw, ih) = (image.width().max(1), image.height().max(1));
+    // The smaller of the two ratios keeps the whole of it inside.
+    let (sw, sh) = if u64::from(w) * u64::from(ih) <= u64::from(h) * u64::from(iw) {
+        let high = (u64::from(ih) * u64::from(w) + u64::from(iw) / 2) / u64::from(iw);
+        (w, (high as u32).clamp(1, h))
+    } else {
+        let wide = (u64::from(iw) * u64::from(h) + u64::from(ih) / 2) / u64::from(ih);
+        ((wide as u32).clamp(1, w), h)
+    };
+    let scaled = if (sw, sh) == (iw, ih) {
+        image
+    } else {
+        image::imageops::resize(&image, sw, sh, image::imageops::FilterType::Triangle)
+    };
+    Some(Frame {
+        blend: Blend::Normal,
+        width: sw,
+        height: sh,
+        rgba: scaled.into_raw(),
+    })
+}
+
 /// The picture behind a theme smaller than the screen when the player asks
 /// for the album art there: the art made to cover the screen, blurred
 /// until no detail is left and dimmed to half, as the player's own page
@@ -13722,6 +13752,60 @@ mod analyser_tests {
             "an eighth of a second on it has moved"
         );
         assert_eq!(record.paced(medium, 130) % 6.0, 0.0);
+    }
+
+    #[test]
+    fn a_picture_lies_within_a_box_of_another_shape_in_its_own() {
+        let dir = std::env::temp_dir().join(format!("glass-within-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        // A wide theme's preview, 148 by 32, the left half red and the right blue.
+        let file = dir.join("wide.png");
+        let mut wide = image::RgbaImage::new(148, 32);
+        for (x, _, pixel) in wide.enumerate_pixels_mut() {
+            *pixel = image::Rgba(if x < 74 {
+                [255, 0, 0, 255]
+            } else {
+                [0, 0, 255, 255]
+            });
+        }
+        wide.save(&file).unwrap();
+        // A card of 16 to 9 takes it at the card's width and its own height.
+        let card = read_within(&file, 96, 54).expect("a picture");
+        assert_eq!((card.width, card.height), (96, 21));
+        assert_eq!(card.rgba.len(), 96 * 21 * 4);
+        assert_eq!(
+            &card.rgba[0..4],
+            &[255, 0, 0, 255],
+            "the whole of it, from its left edge"
+        );
+        let last = card.rgba.len() - 4;
+        assert_eq!(&card.rgba[last..], &[0, 0, 255, 255], "to its right edge");
+        // A box lower than its shape takes it at the box's height.
+        let low = read_within(&file, 96, 10).expect("a picture");
+        assert_eq!((low.width, low.height), (46, 10));
+        // A box of its own shape is filled; a larger one is reached one way.
+        let same = read_within(&file, 148, 32).expect("a picture");
+        assert_eq!((same.width, same.height), (148, 32));
+        let large = read_within(&file, 400, 400).expect("a picture");
+        assert_eq!((large.width, large.height), (400, 86));
+        // A tall picture in a wide box stands at the box's height.
+        let tall_file = dir.join("tall.png");
+        image::RgbaImage::from_pixel(32, 148, image::Rgba([9, 9, 9, 255]))
+            .save(&tall_file)
+            .unwrap();
+        let tall = read_within(&tall_file, 96, 54).expect("a picture");
+        assert_eq!((tall.width, tall.height), (12, 54));
+        // Never a side of nothing, however thin the picture.
+        let thin_file = dir.join("thin.png");
+        image::RgbaImage::from_pixel(400, 1, image::Rgba([9, 9, 9, 255]))
+            .save(&thin_file)
+            .unwrap();
+        let thin = read_within(&thin_file, 20, 20).expect("a picture");
+        assert_eq!((thin.width, thin.height), (20, 1));
+        std::fs::write(dir.join("not.png"), b"not a picture").unwrap();
+        assert!(read_within(&dir.join("not.png"), 4, 4).is_none());
+        assert!(read_within(&dir.join("absent.png"), 4, 4).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -114,7 +114,8 @@ pub struct Origin {
 pub mod face {
     pub use controls::PointerKind;
     pub use expose::{
-        blur, fit_art, read_art, read_covering, read_frames, render_text, ui, Fonts, Frame,
+        blur, fit_art, read_art, read_covering, read_frames, read_within, render_text, ui, Fonts,
+        Frame,
     };
     pub use intake::{host_picture, host_picture_from, Command};
     /// A text file and whether one is there, read where the display reads
