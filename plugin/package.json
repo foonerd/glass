@@ -1,6 +1,6 @@
 {
   "name": "glass",
-  "version": "0.11.55",
+  "version": "0.11.56",
   "description": "Glass: VU meters, spectrum, turntables and reels on the player's display",
   "main": "index.js",
   "author": "foonerd; audio path from PeppyMeter Screensaver by 2aCD (original) and Just a Nerd",
@@ -34,6 +34,6 @@
       "amd64"
     ],
     "details": "Glass draws VU meters, spectrum analysers, turntables and tape decks on the player's display from PeppyMeter themes. It is a native display, one small binary, with no Python and no browser in the path. Glass replaces PeppyMeter Screensaver: only one of the two may be enabled.",
-    "changelog": "0.11.55 A section of a spectrum theme shows the number of bars its own bins names; themes keep their look, their numbers made to say what they showed; Even out the bars on a theme's card."
+    "changelog": "0.11.56 A spectrum's decibel scale stands in a column of its own beside the bars, never under them; scale.y names its side: left, right or both, True being the left"
   }
 }

@@ -2,6 +2,26 @@
 
 All notable changes to Glass are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.56] - 2026-11-29
+
+### Fixed
+
+- **A spectrum's decibel scale stands beside the bars, not under them.** With `scale.y` on, the labels were drawn inside the bars' own area, in its first pixels at the left: a graph's line ran through them along its base, bars rose behind them, and with bass in the music the picture covered them. The labels now stand in a column of their own, as wide as the widest label at `scale.size`, and bars, a graph, dots and a waterfall are laid out beside it and never in it, in every layout, mirrored or not, on the player's screen, in a browser view and on a remote. The faint lines at each step cross the bars alone.
+
+### Added
+
+- **`scale.y` names its side.** `left`, `right` or `both`; `True` is the left, where every theme has it, so no theme changes sides. One column for a run of bars: the two halves of a mirror share it at their outer side, each half of `dual-horizontal` has its own.
+
+### Changed
+
+- **A theme with `scale.y` on shows its bars narrower by the column.** The bars begin beside the labels where they began under them; their height is as it was. A wider `spectrum.size` in the theme's `meters.txt` gives them their former width.
+- **In a box too narrow for both, the bars win.** Where the column would leave the bars less than half of their run, the scale is left out and the bars have all of it.
+- A `level.range` that is no number (`inf`, `nan`) is not taken; the section keeps the range it had.
+
+### Diagnostics
+
+Troubleshooting has two lines: bars that begin further in than they did, and decibel labels missing in a narrow box. The Spectrum page's `scale.y` row says the sides and the rule. Find a problem and the sheet are as they were: nothing of this can stand wrong on a player in a way the player could tell.
+
 ## [0.11.55] - 2026-11-29
 
 ### Changed
