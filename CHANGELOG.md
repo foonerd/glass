@@ -2,6 +2,23 @@
 
 All notable changes to Glass are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.55] - 2026-11-29
+
+### Changed
+
+- **A section of a spectrum theme shows the number of bars its own `bins` names.** A theme was drawn whole at the most bands any of its sections named: `bins = 64` in one section and `bins = 256` in another both showed 256, and changing one section's number changed nothing while another named more. Each section with `style` now draws its own number, on the player's screen, in a browser view and on a remote, gathered from what the theme is measured in; a section that names none draws all that is measured, as before, and none shows more than is measured. The sound is still measured once per theme, at the most bands any section names. Asked on the forum.
+- **Themes keep their look: their numbers are made to say what they showed.** A theme written before this may name numbers that never showed. When the player first starts as this version it looks through every theme it holds, once, and sets each section's number that differs from the theme's biggest to that, so every section draws what it drew; the file as it was is kept beside it as `spectrum.txt.before-bars`, nothing else of it moves, and what was done is recorded with the themes. A remote does the same once for a themes folder of its own. The collection's themes of that kind are corrected alike, so an install from the Catalog looks as it did.
+- **Even out the bars.** A theme's card in the Themes tab says where its sections name different numbers of bars, and offers the same correction on demand. In all eleven languages.
+
+### Breaking
+
+- **A theme with sections of different numbers that is brought in after the upgrade shows those numbers.** From an old zip, or copied in by hand, such a theme showed its biggest number in every section before; it now shows the number written in each, which may be fewer bars than it showed. Even out the bars on its card puts the former look back.
+- **A remote with a theme of its own draws that theme's own numbers.** It drew every section at what the player's theme was measured in. It never shows more bands than the player's theme is measured in: a section that names more shows what is measured, and the remote's page says so. A remote follows the numbers with a player of this version or later; with an older player it draws as before. Upgrade the remotes with the player.
+
+### Diagnostics
+
+The Status tab has a Spectrum bars row: what the theme on show is measured in, the numbers its sections name where they differ, and the themes whose numbers could not be brought in line at the upgrade; the same is in the status and so in the report. Find a problem notes a theme on show whose sections name different numbers, with where to even them, and themes the upgrade could not correct. A remote's Status panel has Spectrum bars, and its log says a section that names more than is measured. Troubleshooting has three lines: fewer bars than before, a changed number that changes nothing, and a remote that shows fewer than its file says.
+
 ## [0.11.54] - 2026-11-29
 
 ### Fixed
