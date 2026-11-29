@@ -2,6 +2,17 @@
 
 All notable changes to Glass are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.53] - 2026-11-29
+
+### Changed
+
+- **On a remote that keeps a theme of its own, glass-evo's Themes tile and its arrows on the themes change that remote, never the player.** A remote set to an own theme of the player's, or to a theme from a folder on its own machine, shows that theme whatever the player shows; the gallery of themes on its face still reached across: it listed the player's themes and a pick changed the player's screen, while the remote stayed as it was. A word of the face about themes now concerns the themes of the screen it is on. On a remote with an own theme the gallery lists the player's themes with the player's previews, the one framed as on show is the remote's own, a variant picked makes that theme with that one meter the remote's own, Apply theme makes the theme the remote's own with all its meters at random at the pace the remote has, and the arrows set to the themes step through the player's themes for the remote alone. On a remote with a theme from a folder the gallery lists the folder's themes, and a pick or a step changes the remote alone. The setting a pick makes is the one the remote's page shows and saves, and the remote starts its session again with it, as after its page. A remote that follows the player is as it was: its gallery is the player's and a pick changes the player. Asked on the forum.
+- **A remote draws the previews of a folder's themes itself.** No player has those themes, so the remote draws their previews as the player's Manager draws its own, by starting its own program without a window on the theme, one theme at a time, and keeps them in its cache: fresh while not older than the theme's `meters.txt`, drawn again by another version. The gallery answers at once and the pictures come in as they are drawn. On Linux and Windows; on Android an app cannot start itself again, and the gallery shows the names there.
+
+### Diagnostics
+
+A remote's log says each change its face made to its own theme, and each drawing of previews. Troubleshooting has a line for a theme picked on a remote that does not change the player, and one for names without pictures on Android. Find a problem and the sheet are as they were: they read the player, and a remote's own theme is on the remote's own page.
+
 ## [0.11.52] - 2026-11-29
 
 ### Fixed
