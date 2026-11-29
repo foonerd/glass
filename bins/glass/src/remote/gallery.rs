@@ -780,9 +780,12 @@ fn forget_others(root: &Path, keep: &str) {
 
 /// One theme's previews drawn into `dir/<theme>`: this program started
 /// without a window on the theme, as the player's Manager starts the
-/// display for its previews; the thumbnails it wrote are moved in place.
+/// display for its previews; the thumbnails it wrote are put in place.
 /// The session's home is this process's own environment, so the theme is
-/// found under the folder the session shows from, with its fonts.
+/// found under the folder the session shows from, with its fonts. Where it
+/// fails, the reason is the exact one: the start, the run's own last words,
+/// a folder or a thumbnail that is not there, a file that could not be put
+/// in place and the system's word on why.
 fn draw(job: &Job, dir: &Path) -> Result<usize, String> {
     let work = dir.join(format!(".work-{}", job.theme));
     let _ = std::fs::remove_dir_all(&work);
@@ -802,38 +805,84 @@ fn draw(job: &Job, dir: &Path) -> Result<usize, String> {
     if let Some(meter) = job.meter.as_deref() {
         args.extend(["--meter", meter]);
     }
-    let ran = run_self(&args, DRAW_WITHIN);
-    let moved = ran.and_then(|()| {
+    let said_file = work.join("said.txt");
+    let ran = run_self(&args, &said_file, DRAW_WITHIN);
+    let said = last_words(&said_file);
+    let with_words = |why: String| match &said {
+        Some(words) => format!("{why}; it said: {words}"),
+        None => why,
+    };
+    let moved = ran.map_err(&with_words).and_then(|()| {
         let target = dir.join(&job.theme);
         std::fs::create_dir_all(&target).map_err(|e| format!("{}: {e}", target.display()))?;
-        let mut n = 0;
-        for entry in std::fs::read_dir(work.join(&job.theme))
-            .map_err(|_| "the drawing wrote no pictures".to_string())?
-            .flatten()
-        {
+        let entries = std::fs::read_dir(work.join(&job.theme))
+            .map_err(|e| with_words(format!("the drawing left no folder of pictures ({e})")))?;
+        let (mut found, mut placed, mut refused) = (0, 0, None);
+        for entry in entries.flatten() {
             let name = entry.file_name();
-            if name.to_string_lossy().ends_with(".thumb.png")
-                && std::fs::rename(entry.path(), target.join(&name)).is_ok()
-            {
-                n += 1;
+            if !name.to_string_lossy().ends_with(".thumb.png") {
+                continue;
+            }
+            found += 1;
+            match put_in_place(&entry.path(), &target.join(&name)) {
+                Ok(()) => placed += 1,
+                Err(e) => refused = Some(e),
             }
         }
-        if n == 0 {
-            return Err("the drawing wrote no pictures".to_string());
+        match (found, placed, refused) {
+            (0, _, _) => Err(with_words("the drawing left no thumbnail".to_string())),
+            (_, 0, Some(e)) => Err(format!(
+                "{found} drawn, and none could be put in place: {e}"
+            )),
+            (_, n, _) => Ok(n),
         }
-        Ok(n)
     });
     let _ = std::fs::remove_dir_all(&work);
     moved
 }
 
-/// This program started again with `args`, its streams on /dev/null, and
-/// waited for; ended where it takes longer than `within`. Through
+/// How often, and how far apart, a drawn picture is tried to be moved in
+/// place before it is copied instead.
+const PUT_TRIES: u32 = 5;
+const PUT_WAIT: Duration = Duration::from_millis(150);
+
+/// A drawn picture put in place: moved, tried a few times, and where that
+/// is refused each time, copied. On Windows a file just written is often
+/// held for a moment by a scanner, which refuses a move and allows a read.
+fn put_in_place(from: &Path, to: &Path) -> Result<(), String> {
+    let mut refused = String::new();
+    for attempt in 0..PUT_TRIES {
+        if attempt > 0 {
+            std::thread::sleep(PUT_WAIT);
+        }
+        match std::fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(e) => refused = e.to_string(),
+        }
+    }
+    std::fs::copy(from, to)
+        .map(|_| ())
+        .map_err(|e| format!("not moved ({refused}), not copied ({e})"))
+}
+
+/// The last thing a drawing run said, for the reason it gave up.
+fn last_words(said: &Path) -> Option<String> {
+    let text = std::fs::read(said).ok()?;
+    String::from_utf8_lossy(&text)
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(|line| line.chars().take(200).collect())
+}
+
+/// This program started again with `args`, what it says kept in `said`,
+/// and waited for; ended where it takes longer than `within`. Through
 /// `posix_spawn` directly, as the upgrade's try of a new binary is: the
 /// standard library's spawn refers to glibc 2.39's `pidfd_spawnp`, which a
 /// player's or an older desktop's glibc does not have.
 #[cfg(all(unix, not(target_os = "android")))]
-fn run_self(args: &[&str], within: Duration) -> Result<(), String> {
+fn run_self(args: &[&str], said: &Path, within: Duration) -> Result<(), String> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
     extern "C" {
@@ -852,6 +901,7 @@ fn run_self(args: &[&str], within: Duration) -> Result<(), String> {
         .collect();
     argv.push(std::ptr::null_mut());
     let null = c(b"/dev/null")?;
+    let said_c = c(said.as_os_str().as_bytes())?;
     let mut pid: libc::pid_t = 0;
     // SAFETY: every pointer handed over lives until the call returns, the
     // argument array ends with a null, and posix_spawn reads and does not
@@ -859,13 +909,15 @@ fn run_self(args: &[&str], within: Duration) -> Result<(), String> {
     let rc = unsafe {
         let mut actions: libc::posix_spawn_file_actions_t = std::mem::zeroed();
         libc::posix_spawn_file_actions_init(&mut actions);
-        for (fd, flags) in [
-            (0, libc::O_RDONLY),
-            (1, libc::O_WRONLY),
-            (2, libc::O_WRONLY),
-        ] {
-            libc::posix_spawn_file_actions_addopen(&mut actions, fd, null.as_ptr(), flags, 0);
-        }
+        libc::posix_spawn_file_actions_addopen(&mut actions, 0, null.as_ptr(), libc::O_RDONLY, 0);
+        libc::posix_spawn_file_actions_addopen(
+            &mut actions,
+            1,
+            said_c.as_ptr(),
+            libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC,
+            0o600,
+        );
+        libc::posix_spawn_file_actions_adddup2(&mut actions, 1, 2);
         let rc = libc::posix_spawn(
             &mut pid,
             program.as_ptr(),
@@ -906,23 +958,32 @@ fn run_self(args: &[&str], within: Duration) -> Result<(), String> {
     }
     if libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0 {
         Ok(())
+    } else if libc::WIFEXITED(status) {
+        Err(format!(
+            "the drawing ended in failure (code {})",
+            libc::WEXITSTATUS(status)
+        ))
     } else {
-        Err("the drawing ended in failure".to_string())
+        Err("the drawing was ended from outside".to_string())
     }
 }
 
 /// On Windows the standard library's own spawn serves: there is no glibc
 /// to be newer than the machine's. No console window opens.
 #[cfg(windows)]
-fn run_self(args: &[&str], within: Duration) -> Result<(), String> {
+fn run_self(args: &[&str], said: &Path, within: Duration) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let exe = std::env::current_exe().map_err(|e| format!("this program's own path: {e}"))?;
+    let words = std::fs::File::create(said).map_err(|e| format!("{}: {e}", said.display()))?;
+    let errors = words
+        .try_clone()
+        .map_err(|e| format!("{}: {e}", said.display()))?;
     let mut child = std::process::Command::new(exe)
         .args(args)
         .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stdout(words)
+        .stderr(errors)
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map_err(|e| format!("this program does not start again: {e}"))?;
@@ -930,7 +991,12 @@ fn run_self(args: &[&str], within: Duration) -> Result<(), String> {
     loop {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => return Ok(()),
-            Ok(Some(_)) => return Err("the drawing ended in failure".to_string()),
+            Ok(Some(status)) => {
+                return Err(match status.code() {
+                    Some(code) => format!("the drawing ended in failure (code {code})"),
+                    None => "the drawing was ended from outside".to_string(),
+                })
+            }
             Ok(None) => {}
             Err(e) => return Err(format!("the drawing could not be waited for: {e}")),
         }
@@ -944,7 +1010,7 @@ fn run_self(args: &[&str], within: Duration) -> Result<(), String> {
 }
 
 #[cfg(not(any(windows, all(unix, not(target_os = "android")))))]
-fn run_self(_args: &[&str], _within: Duration) -> Result<(), String> {
+fn run_self(_args: &[&str], _said: &Path, _within: Duration) -> Result<(), String> {
     Err("this program cannot start itself again on this system".to_string())
 }
 
@@ -1365,6 +1431,43 @@ mod tests {
         ]});
         assert_eq!(folders_in(&value), ["a", "b"]);
         assert!(folders_in(&serde_json::json!({})).is_empty());
+    }
+
+    #[test]
+    fn a_drawn_picture_is_put_in_place_and_a_run_that_gave_up_is_quoted() {
+        let base = std::env::temp_dir().join(format!("glass-gallery-put-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("to")).unwrap();
+        // Moved where it can be.
+        let from = base.join("a.thumb.png");
+        std::fs::write(&from, b"png").unwrap();
+        let to = base.join("to").join("a.thumb.png");
+        assert_eq!(put_in_place(&from, &to), Ok(()));
+        assert_eq!(std::fs::read(&to).unwrap(), b"png");
+        assert!(!from.exists(), "moved, not left behind");
+        // Over one that is there already: the newer drawing stands.
+        std::fs::write(&from, b"newer").unwrap();
+        assert_eq!(put_in_place(&from, &to), Ok(()));
+        assert_eq!(std::fs::read(&to).unwrap(), b"newer");
+        // Nothing to put: said with the system's word, after its tries.
+        let refused = put_in_place(&base.join("absent.png"), &to).unwrap_err();
+        assert!(
+            refused.starts_with("not moved (") && refused.contains("not copied ("),
+            "{refused}"
+        );
+        // A run's last words are its last line that says something.
+        let said = base.join("said.txt");
+        assert_eq!(last_words(&said), None, "it said nothing");
+        std::fs::write(
+            &said,
+            "glass: frame.rate=30\nglass: the snapshot run wrote no picture\n\n  \n",
+        )
+        .unwrap();
+        assert_eq!(
+            last_words(&said).as_deref(),
+            Some("glass: the snapshot run wrote no picture")
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

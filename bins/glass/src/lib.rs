@@ -160,6 +160,18 @@ pub(crate) fn snapshot_stem(meter: &str) -> String {
     meter.replace('/', "_")
 }
 
+/// Whether a snapshot's meter is ready to be saved: a frame of it was
+/// drawn, and it has stood for the settle time since its first one. Never
+/// before a frame, however long the start took: a run whose settle time ran
+/// out before its first frame used to save nothing and call itself done.
+fn snapshot_ready(drawn_for: Option<Duration>, settle: Duration) -> bool {
+    drawn_for.is_some_and(|stood| stood >= settle)
+}
+
+/// How long a snapshot waits for the first frame of a meter before it gives
+/// that meter up.
+const SNAPSHOT_FRAME_WITHIN: Duration = Duration::from_secs(20);
+
 /// Whether a run tells the player which meter it shows: the display on the
 /// player's own screen alone. Not a remote, whose meter is its own, and not
 /// a headless run, which draws previews, a package or a frame for a file
@@ -704,6 +716,10 @@ fn session(
     }
     let mut snapshot_index = 0usize;
     let mut snapshot_last: Option<Frame> = None;
+    // When the meter on show was first drawn, and how many pictures the
+    // run has written: one that wrote none ends in failure, said.
+    let mut snapshot_drawn: Option<Instant> = None;
+    let mut snapshot_written = 0usize;
     let settle = Duration::from_secs_f32(settle_s);
     // A theme in random or list mode moves to its next meter on the timer,
     // or with the next title when the player says so.
@@ -1487,24 +1503,48 @@ fn session(
                 }
             }
         }
-        // A snapshot saves the settled frame of the meter on show and moves on.
+        // A snapshot saves the settled frame of the meter on show and moves
+        // on: once a frame of that meter was drawn and has stood its settle
+        // time, never before one. A picture that cannot be written fails
+        // the run, which says so and does not call itself done.
         if let Some(dir) = snapshot {
-            if switched_at.elapsed() >= settle {
-                if let Some(frame) = &snapshot_last {
+            let ready = snapshot_ready(snapshot_drawn.map(|at| at.elapsed()), settle);
+            // A meter of which no frame comes at all is given up and said,
+            // so the run goes on to the next and does not wait for ever.
+            let given_up = !ready
+                && snapshot_drawn.is_none()
+                && switched_at.elapsed() >= SNAPSHOT_FRAME_WITHIN;
+            if given_up {
+                eprintln!(
+                    "glass: snapshot {}: no frame of it was drawn in {} seconds",
+                    skin.name,
+                    SNAPSHOT_FRAME_WITHIN.as_secs()
+                );
+            }
+            if ready || given_up {
+                // The frame is this meter's alone: the next meter waits for
+                // one of its own.
+                snapshot_drawn = None;
+                if let Some(frame) = snapshot_last.take() {
                     let theme = std::path::Path::new(&skin.theme_dir)
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_else(|| "theme".into());
                     let folder = std::path::Path::new(dir).join(theme);
-                    let _ = std::fs::create_dir_all(&folder);
+                    if let Err(err) = std::fs::create_dir_all(&folder) {
+                        eprintln!("glass: snapshot folder {}: {err}", folder.display());
+                    }
                     let stem = snapshot_stem(&skin.name);
                     let file = folder.join(format!("{stem}.png"));
                     // A snapshot is the screen without a backdrop: what the
                     // theme leaves clear shows the dark colour, not a hole.
-                    let flat = expose::over_bg(frame);
+                    let flat = expose::over_bg(&frame);
                     let frame = &flat;
                     match write_png(&file, frame) {
-                        Ok(()) => logline::say!(Info, "display", "snapshot {}", file.display()),
+                        Ok(()) => {
+                            snapshot_written += 1;
+                            logline::say!(Info, "display", "snapshot {}", file.display());
+                        }
                         Err(err) => eprintln!("glass: snapshot {}: {err}", file.display()),
                     }
                     // The thumbnail keeps the frame's shape at the asked width.
@@ -2265,6 +2305,7 @@ fn session(
             }
             if snapshot.is_some() {
                 snapshot_last = Some(frame.clone());
+                snapshot_drawn.get_or_insert_with(Instant::now);
             }
         }
         if serving_remote {
@@ -2440,6 +2481,12 @@ fn session(
     match reload {
         Some(why) => Outcome::Reload(why),
         None if no_theme => Outcome::Exit(ExitCode::from(NO_THEME_EXIT)),
+        // A snapshot run that wrote no picture did not do what it was
+        // started for, whatever it was that stood in its way.
+        None if snapshot.is_some() && snapshot_written == 0 => {
+            eprintln!("glass: the snapshot run wrote no picture");
+            Outcome::Exit(ExitCode::from(1))
+        }
         None => Outcome::Exit(ExitCode::SUCCESS),
     }
 }
@@ -2646,6 +2693,23 @@ fn memory_line(stores: &[(&'static str, usize)]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_snapshot_is_saved_only_once_a_frame_of_it_was_drawn_and_has_settled() {
+        use super::snapshot_ready;
+        use std::time::Duration;
+        let settle = Duration::from_millis(500);
+        // No frame yet: not ready, however long the start took. The settle
+        // time used to run from the start, and a start slower than it left
+        // the run with nothing saved and "done".
+        assert!(!snapshot_ready(None, settle));
+        assert!(!snapshot_ready(Some(Duration::from_millis(499)), settle));
+        assert!(snapshot_ready(Some(Duration::from_millis(500)), settle));
+        assert!(snapshot_ready(Some(Duration::from_secs(9)), settle));
+        // A settle time of nothing still wants its frame.
+        assert!(!snapshot_ready(None, Duration::ZERO));
+        assert!(snapshot_ready(Some(Duration::ZERO), Duration::ZERO));
+    }
+
     #[test]
     fn only_the_display_on_the_players_screen_says_what_it_shows() {
         use super::says_what_it_shows;
