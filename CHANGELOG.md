@@ -2,6 +2,16 @@
 
 All notable changes to Glass are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.52] - 2026-11-29
+
+### Fixed
+
+- **Drawing a theme's previews no longer changes what the player says is on show.** When the Manager drew previews, after a theme was installed or given as a zip, when stale previews were drawn again or when a theme was packaged, the run that draws them told the player of every meter it drew as the meter on show. Until the screen next changed its meter, the Status tab named the last meter drawn, the gallery of themes framed the wrong variant or none, a browser view tried to start that meter, and a remote showing the player's meter walked through the meters when it was the theme on show that was drawn. Only the display on the player's screen says what it shows; a run that draws for no screen says nothing.
+
+### Diagnostics
+
+None needed: the fault was a wrong word from the drawing of previews, and the Status tab, Find a problem and the sheet read the screen's own word again; Troubleshooting is as it was.
+
 ## [0.11.51] - 2026-11-29
 
 ### Fixed
