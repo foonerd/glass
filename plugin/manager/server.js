@@ -362,6 +362,16 @@ class Manager {
       res.json({ ok: true, active: folder, changed: result.changed !== false });
     }));
 
+    // A theme's designs all set to the number of bars the theme is
+    // measured at, as a theme written before designs followed their own
+    // numbers looked.
+    app.post('/api/themes/:folder/bars', wrap(async function (req, res) {
+      const folder = self.folderParam(req);
+      const result = await self.exclusive(function () { return self.plugin.evenThemeBars(folder); });
+      if (result.error) return res.status(result.error === 'invalid' ? 400 : 500).json({ error: result.error, message: result.message || '' });
+      res.json({ ok: true, changed: result.changed.length, to: result.measured, designs: result.changed });
+    }));
+
     app.delete('/api/themes/:folder', wrap(async function (req, res) {
       const folder = self.folderParam(req);
       const result = await self.exclusive(async function () {
@@ -1628,6 +1638,13 @@ class Manager {
       const metersFile = path.join(self.paths.meterBase, theme.folder, 'meters.txt');
       theme.previews = theme.meters.length ? await self.previews.status(theme.folder, metersFile) : 'none';
       theme.catalog = byFolder[theme.folder] || null;
+      // Its designs' numbers of bars where they differ among themselves,
+      // for the card's note and its action.
+      try {
+        const bars = self.plugin.barFacts(theme.folder);
+        const named = bars ? bars.designs.map(function (d) { return d.bins; }).filter(function (n) { return n > 0; }) : [];
+        theme.bars = bars && bars.differ ? { measured: bars.measured, min: Math.min.apply(null, named), max: Math.max.apply(null, named) } : null;
+      } catch (e) { theme.bars = null; }
       // What the theme names and does not have, for the card's red count.
       try { const named = self.themeFiles(theme.folder); theme.named = named ? named.summary : null; } catch (e) { theme.named = null; }
       const size = SIZE_PREFIX.exec(theme.folder);

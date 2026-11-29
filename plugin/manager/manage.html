@@ -2462,6 +2462,7 @@
             '<span>' + th.meters.length + ' ' + esc(t('MANAGER_METERS_N')) + '</span>' +
             (th.spectrum ? '<span class="badge blue">' + esc(t('MANAGER_KIND_SPECTRUM')) + '</span>' : '') +
             (th.catalog ? '<span class="badge gray">' + esc(t('MANAGER_FROM_CATALOG')) + '</span>' : '') +
+            (th.bars ? '<span class="badge gray">' + esc(t('MANAGER_BARS_BADGE').replace('{min}', th.bars.min).replace('{max}', th.bars.max)) + '</span>' : '') +
             '<span>' + esc(fmtBytes(th.bytes)) + '</span>' +
             '</div>' +
             '<div class="actions">' +
@@ -2469,6 +2470,7 @@
             '<button class="small" data-act="details">' + esc(t('MANAGER_DETAILS')) + '</button>' +
             (runningJob(th.folder, 'tailor') ? '<button class="small" disabled>' + esc(t('MANAGER_TAILOR_RUNNING')) + '</button>' : '<button class="small" data-act="tailor">' + esc(t('MANAGER_TAILOR_BTN')) + '</button>') +
             (runningJob(th.folder, 'package') ? '<button class="small" disabled>' + esc(t('MANAGER_PACKAGE_RUNNING')) + '</button>' : '<button class="small" data-act="package">' + esc(t('MANAGER_PACKAGE_BTN')) + '</button>') +
+            (th.bars ? '<button class="small" data-act="bars">' + esc(t('MANAGER_BARS_BTN')) + '</button>' : '') +
             '<button class="small danger" data-act="remove">' + esc(t('THEME_REMOVE_BTN')) + '</button>' +
             '</div>' +
             '</div>';
@@ -2480,6 +2482,7 @@
               else if (b.dataset.act === 'remove') removeTheme(th.folder);
               else if (b.dataset.act === 'tailor') tailorTheme(th);
               else if (b.dataset.act === 'package') packageTheme(th.folder);
+              else if (b.dataset.act === 'bars') evenBars(th);
             };
           });
           grid.appendChild(card);
@@ -2541,6 +2544,20 @@
           toast(t('MANAGER_PACKAGE_STARTED') + ' ' + folder);
           watchJob(data.job);
         }).catch(function (e) { toast(errorText(e), 'error'); });
+      }
+
+      // A theme whose designs name different numbers of bars, all set to
+      // its biggest: how a theme written before designs followed their own
+      // numbers looked.
+      function evenBars(th) {
+        var fill = function (s) { return s.replace('{min}', th.bars.min).replace('{max}', th.bars.max).replace('{to}', th.bars.measured); };
+        confirmDialog(t('MANAGER_BARS_CONFIRM_TITLE'), fill(t('MANAGER_BARS_CONFIRM_MSG')), t('MANAGER_BARS_BTN')).then(function (ok) {
+          if (!ok) return;
+          return api('POST', '/api/themes/' + encodeURIComponent(th.folder) + '/bars').then(function (data) {
+            toast(t('MANAGER_BARS_DONE').replace('{n}', data.changed).replace('{to}', data.to));
+            return loadThemes();
+          }).catch(function (e) { toast(errorText(e), 'error'); });
+        });
       }
 
       function removeTheme(folder) {
@@ -3354,6 +3371,7 @@
             ]],
             ['MANAGER_ST_SECTION_THEMES', [
               ['MANAGER_ST_THEME', s.activeTheme + (s.themeRule && s.themeRule.folder ? ' · ' + t('MANAGER_ST_THEME_RULE') + ' ' + s.themeRule.tag + ' (' + t({ album: 'MANAGER_ST_THEME_RULE_ALBUM', folder: 'MANAGER_ST_THEME_RULE_FOLDER', source: 'MANAGER_ST_THEME_RULE_SOURCE' }[s.themeRule.by] || 'MANAGER_ST_THEME_RULE_SOURCE') + ')' : '') + (s.themeTagHold ? ' · ' + t('MANAGER_ST_THEME_RULES_HELD') : '') + ' · ' + ({ random: t('MANAGER_MODE_RANDOM'), list: t('MANAGER_MODE_LIST'), single: t('MANAGER_MODE_SINGLE') }[s.meter.mode] || s.meter.mode) + (s.meter.mode !== 'random' ? ': ' + s.meter.names.join(', ') : '') + (s.showing && s.showing.meter ? ' · ' + t('MANAGER_ST_SHOWING') + ' ' + s.showing.meter : '')],
+              ['MANAGER_ST_BARS', !s.bars ? '-' : [s.bars.measured ? t('MANAGER_ST_BARS_MEASURED').replace('{n}', s.bars.measured) : '', s.bars.differ ? t('MANAGER_ST_BARS_DIFFER').replace('{min}', s.bars.min).replace('{max}', s.bars.max) : '', s.bars.uncorrected && s.bars.uncorrected.length ? t('MANAGER_ST_BARS_UNCORRECTED').replace('{themes}', s.bars.uncorrected.join(', ')) : ''].filter(Boolean).join(' · ') || '-'],
               ['MANAGER_ST_THEMES', !s.themes ? '-' : s.themes.meters + ' ' + t('MANAGER_ST_THEMES_IN') + ' ' + s.themes.meterBase + ' · ' + s.themes.spectrum + ' ' + t('MANAGER_ST_SPECTRUM_IN') + ' ' + s.themes.spectrumBase],
               ['MANAGER_ST_FONTS', !s.fonts ? '-' : ['light', 'regular', 'bold', 'italic', 'digi'].map(function (style) {
                 var c = s.fonts.styles[style] || { kind: 'builtin' };

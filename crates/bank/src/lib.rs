@@ -592,6 +592,37 @@ pub fn centres(bins: usize, scale: Scale) -> Vec<f32> {
         .collect()
 }
 
+/// A bank's bands gathered into `bins` wider ones on the same scale: each
+/// wider band the energy of the bands it covers, a band that lies across
+/// two of them shared by how much of it lies in each, so the whole keeps
+/// its energy and a level sound stays level. For a design that draws fewer
+/// bars than its theme was measured with, and the same sum the measuring
+/// itself takes over a band's own range. More bands than were measured
+/// cannot be made: asked for as many or more, the bands come back as they
+/// are.
+pub fn gathered(bands: &[f32], bins: usize) -> Vec<f32> {
+    let measured = bands.len();
+    if bins == 0 || bins >= measured {
+        return bands.to_vec();
+    }
+    // Both partitions are even on the scale, so wider band `j` covers the
+    // measured bands from `j * measured / bins` to the next such mark.
+    let per = measured as f64 / bins as f64;
+    (0..bins)
+        .map(|j| {
+            let (from, to) = (j as f64 * per, (j + 1) as f64 * per);
+            let first = from.floor() as usize;
+            let last = (to.ceil() as usize).min(measured);
+            let mut power = 0.0f64;
+            for (i, level) in bands.iter().enumerate().take(last).skip(first) {
+                let share = (to.min((i + 1) as f64) - from.max(i as f64)).max(0.0);
+                power += share * f64::from(*level) * f64::from(*level);
+            }
+            (power.sqrt() as f32).clamp(0.0, 1.0)
+        })
+        .collect()
+}
+
 /// Each band's edges in hertz, a partition of the range with the ends
 /// pinned so float drift never walks past them.
 pub fn edges(bins: usize, scale: Scale) -> Vec<(f32, f32)> {
@@ -721,6 +752,42 @@ fn group_levels(mixed: &[f32], groups: Groups) -> [f32; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bands_are_gathered_into_fewer_with_their_energy_kept() {
+        let energy = |bands: &[f32]| bands.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>();
+        // As many, or more than were measured: as they are.
+        let eight = [0.1f32, 0.2, 0.0, 0.4, 0.0, 0.0, 0.3, 0.1];
+        assert_eq!(gathered(&eight, 8), eight);
+        assert_eq!(gathered(&eight, 9), eight, "no more than were measured");
+        assert_eq!(gathered(&eight, 0), eight);
+        // A whole ratio: each wider band the energy of the bands in it.
+        let four = gathered(&eight, 4);
+        assert_eq!(four.len(), 4);
+        assert!((four[0] - (0.01f32 + 0.04).sqrt()).abs() < 1e-6);
+        assert!(
+            (four[1] - 0.4).abs() < 1e-6,
+            "a sound in one band reads the same"
+        );
+        assert_eq!(four[2], 0.0);
+        assert!(
+            (energy(&four) - energy(&eight)).abs() < 1e-6,
+            "the energy is kept"
+        );
+        // A ratio that is no whole number: a band across two is shared, the
+        // energy is kept, and a level sound stays level.
+        let three = gathered(&eight, 3);
+        assert_eq!(three.len(), 3);
+        assert!((energy(&three) - energy(&eight)).abs() < 1e-6);
+        let level = gathered(&[0.05f32; 256], 96);
+        assert_eq!(level.len(), 96);
+        let want = (256.0f64 / 96.0).sqrt() as f32 * 0.05;
+        assert!(level.iter().all(|v| (v - want).abs() < 1e-5), "{level:?}");
+        // One wide band holds it all; a band never reads over full scale.
+        assert!((f64::from(gathered(&eight, 1)[0]).powi(2) - energy(&eight)).abs() < 1e-6);
+        assert_eq!(gathered(&[1.0f32; 16], 2), [1.0, 1.0]);
+        assert!(gathered(&[], 4).is_empty());
+    }
 
     fn silence(n: usize) -> Vec<f32> {
         vec![0.0; n]

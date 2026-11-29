@@ -1,0 +1,28 @@
+# The looks of the analyser, one section per look.
+
+# The fewest keys: plain bars.
+[bars-plain]
+spectrum.x = 40
+style = bars
+bins = 64
+
+[studio]
+style = bars
+bins   =   128   ; rounded
+channels = 2
+
+[glow]
+style = graph
+bins = 256
+
+[none]
+style = dots
+palette = ember
+
+[classic]
+bar.width = 12
+bins = 32
+
+[current]
+style = bars
+bins = 8

@@ -31,6 +31,38 @@ fn takes_steps(release: &str) -> bool {
     release == STEPS_FROM || super::upgrade::newer(release, STEPS_FROM)
 }
 
+/// The first release of the player whose themes' spectrum files say what
+/// their designs show, so that a design's own number of bars can be
+/// followed without a theme changing its look.
+const BARS_FROM: &str = "0.11.55";
+
+/// Whether, with a player of this release, a design draws the number of
+/// bars its own `bins` names: its release is `BARS_FROM` or later. With an
+/// older player, or one that names no release, a remote draws as that
+/// player does.
+fn follows_bars(release: &str) -> bool {
+    release == BARS_FROM || super::upgrade::newer(release, BARS_FROM)
+}
+
+/// The words for a design's bars on the page: how many it draws of how
+/// many the player's theme is measured in. Empty where the meter on show
+/// has no design of the analyser's or nothing is measured yet.
+fn bars_said(wanted: Option<Option<usize>>, measured: usize) -> String {
+    let Some(wanted) = wanted else {
+        return String::new();
+    };
+    if measured == 0 {
+        return String::new();
+    }
+    match wanted {
+        Some(n) if n < measured => format!("{n} of the {measured} measured"),
+        Some(n) if n > measured => {
+            format!("{measured}: the design names {n}, more than the player's theme is measured in")
+        }
+        _ => format!("{measured}, all that is measured"),
+    }
+}
+
 /// What a session on a remote needs of its player.
 pub struct RemoteSession {
     pub app: Arc<RemoteApp>,
@@ -61,6 +93,9 @@ pub struct RemoteSession {
     /// The face's gallery of themes where this remote keeps a theme of its
     /// own: what is under way for it beside the frame loop.
     gallery: gallery::Run,
+    /// A design that names more bars than are measured, as last said in
+    /// the log: the meter, its number and what is measured.
+    bars_said: Option<(String, usize, usize)>,
 }
 
 struct ProbeRun {
@@ -222,9 +257,30 @@ impl RemoteSession {
     }
 
     /// Once a second, what the page shows about the session.
-    pub fn note(&mut self, source: &TapSource, skin: &SkinDesc, rate: u32) {
+    pub fn note(&mut self, source: &TapSource, skin: &SkinDesc, rate: u32, measured: usize) {
         if self.status_at.elapsed() < STATUS_EVERY {
             return;
+        }
+        // The design on show's own number of bars against what the
+        // player's theme is measured in; a design that names more than is
+        // measured is said once in the log, since it shows fewer than its
+        // file says and only the player's theme can change that.
+        let wanted = skin
+            .spectra
+            .iter()
+            .find_map(|spec| spec.look.as_ref().map(|look| look.bands));
+        let bars = bars_said(wanted, measured);
+        if let Some(Some(n)) = wanted {
+            let said = (skin.name.clone(), n, measured);
+            if measured > 0 && n > measured && self.bars_said.as_ref() != Some(&said) {
+                logline::say!(
+                    Info,
+                    "remotes",
+                    "bars: {} names {n} and the player's theme is measured in {measured}: it shows {measured}",
+                    skin.name
+                );
+                self.bars_said = Some(said);
+            }
         }
         let elapsed = self.status_at.elapsed().as_secs_f32().max(0.001);
         self.status_at = Instant::now();
@@ -269,6 +325,7 @@ impl RemoteSession {
             s.refused = refused;
             s.theme = theme;
             s.meter = meter;
+            s.bars = bars;
             s.screen = screen;
             s.rate = rate;
         });
@@ -1076,6 +1133,36 @@ pub fn remote_main(
             ThemeChoice::Local { folder, meter } => {
                 let dir = app.config().themes_dir.unwrap_or_default();
                 let (templates, spectrum) = super::config::local_roots(&dir);
+                // The folder's themes, once: their numbers of bars made to
+                // say what their designs showed, before any is drawn.
+                let marker = cache_dir
+                    .join("bar-numbers")
+                    .join(format!("{}.json", gallery::key_of(&spectrum)));
+                if let Some(record) =
+                    super::bars::correct_once(&marker, &spectrum, super::now_secs())
+                {
+                    logline::say!(
+                        Info,
+                        "remotes",
+                        "bars: the themes of {} looked through once: {} made to say what they showed{}",
+                        spectrum.display(),
+                        record.themes.len(),
+                        if record.failed.is_empty() {
+                            String::new()
+                        } else {
+                            format!(
+                                "; {} could not be read or written ({})",
+                                record.failed.len(),
+                                record
+                                    .failed
+                                    .iter()
+                                    .map(|(theme, why)| format!("{theme}: {why}"))
+                                    .collect::<Vec<_>>()
+                                    .join("; ")
+                            )
+                        }
+                    );
+                }
                 let text = templates.join(folder).join("meters.txt");
                 if let Err(e) = std::fs::read_to_string(&text) {
                     logline::say!(
@@ -1203,6 +1290,9 @@ pub fn remote_main(
             logline::say!(Info, "remotes", "{line}");
         }
         std::env::set_var(lead::HOME_VAR, &home);
+        // Designs follow their own number of bars where the player's files
+        // say what they show; with an older player, as that player draws.
+        intake::follow_own_bands(follows_bars(&beacon.release));
         std::env::remove_var("GLASS_CONFIG");
         // The movie's decoder: the evovpeg the archive carries beside this
         // binary, named to the display as the player's plugin names its own,
@@ -1257,6 +1347,7 @@ pub fn remote_main(
             unread_text,
             play_here: playhere::Run::new(app.config().play_here_device),
             gallery: gallery::Run::new(&app.cache),
+            bars_said: None,
         };
         if let ThemeChoice::Own { meter, .. } | ThemeChoice::Local { meter, .. } = &player.theme {
             logline::say!(
@@ -1305,6 +1396,32 @@ pub fn remote_main(
 #[cfg(test)]
 mod steps_tests {
     use super::takes_steps;
+
+    #[test]
+    fn a_design_follows_its_own_bars_from_the_first_release_whose_files_say_what_they_show() {
+        use super::{bars_said, follows_bars};
+        assert!(follows_bars("0.11.55"));
+        assert!(follows_bars("0.11.56") && follows_bars("0.12.0") && follows_bars("1.0.0"));
+        assert!(!follows_bars("0.11.54") && !follows_bars("0.11.5"));
+        assert!(
+            !follows_bars(""),
+            "a player that names no release is an older one"
+        );
+        // The page's words: the design's own number, of what is measured.
+        assert_eq!(bars_said(Some(Some(64)), 256), "64 of the 256 measured");
+        assert_eq!(bars_said(Some(Some(256)), 256), "256, all that is measured");
+        assert_eq!(bars_said(Some(None), 128), "128, all that is measured");
+        assert_eq!(
+            bars_said(Some(Some(256)), 64),
+            "64: the design names 256, more than the player's theme is measured in"
+        );
+        assert_eq!(
+            bars_said(None, 256),
+            "",
+            "no design of the analyser's on show"
+        );
+        assert_eq!(bars_said(Some(Some(64)), 0), "", "nothing measured yet");
+    }
 
     #[test]
     fn a_player_takes_a_stepped_meter_from_the_first_release_that_knows_the_word() {

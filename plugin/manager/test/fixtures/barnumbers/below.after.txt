@@ -1,0 +1,9 @@
+[low]
+style = bars
+bins = 96
+[mid]
+style = bars
+bins = 96
+[top]
+style = bars
+bins = 96

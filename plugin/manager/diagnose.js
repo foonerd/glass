@@ -496,6 +496,29 @@ const CHECKS = [
     }
   },
   {
+    // The spectrum of the theme on show has sections of different numbers
+    // of bars, and each shows its own. Worth saying to a user who brought
+    // in a theme written before a section followed its own number and sees
+    // fewer bars than it showed, with where that is put back.
+    id: 'bars-differ', symptoms: ['look', 'other'],
+    run(f) {
+      const b = f.status.bars;
+      if (!b || !b.differ) return null;
+      return note('bars-differ', 'DIAG_BARS_DIFFER', { theme: f.status.activeTheme || '', min: b.min, max: b.max, to: b.measured }, 'themes');
+    }
+  },
+  {
+    // Themes whose numbers the one-time correction could not bring in line
+    // when this version first started: their spectrum may show fewer bars
+    // than it did, and the theme's card tries again.
+    id: 'bars-uncorrected', symptoms: ['look', 'other'],
+    run(f) {
+      const b = f.status.bars;
+      if (!b || !b.uncorrected || !b.uncorrected.length) return null;
+      return note('bars-uncorrected', 'DIAG_BARS_UNCORRECTED', { themes: b.uncorrected.join(', ') }, 'themes');
+    }
+  },
+  {
     // The burn-in guard is on: the clock, the date and the forecast shift
     // by a few pixels every few minutes by design. Worth saying to a user
     // puzzled by the movement, with where the switch is.

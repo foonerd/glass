@@ -1566,11 +1566,19 @@ fn parse_stop(item: &str) -> Option<Stop> {
     Some(Stop { color, pos, level })
 }
 
+/// The most bands a theme can be measured at, and so the most a design's
+/// `bins` can name: the bank's own limit, for whoever reads a theme's numbers.
+pub const MOST_BANDS: usize = bank::MAX_BINS;
+
 /// An analyser section's look: audioMotion's controls as theme keys, with
 /// its defaults, so a configuration ports across.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Look {
     pub style: LookStyle,
+    /// `bins`: the number of bands this design draws, its own. None where
+    /// the design names none: it draws what its theme was measured with.
+    #[serde(default)]
+    pub bands: Option<usize>,
     /// `range`: the bands drawn, in hertz.
     pub range: (f32, f32),
     /// `level.range`: the decibels of an empty and a full bar. The bank's
@@ -1747,6 +1755,7 @@ impl Default for Look {
     fn default() -> Self {
         Self {
             style: LookStyle::Bars,
+            bands: None,
             range: (20.0, 22_000.0),
             level_range: (-60.0, 0.0),
             level_linear: false,
@@ -1825,6 +1834,11 @@ fn look_from_section(get: &dyn Fn(&str) -> Option<String>) -> Option<Look> {
     };
     let mut look = Look {
         style,
+        // The design's own number of bands, within what a bank can hold.
+        bands: get("bins")
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .filter(|n| *n > 0)
+            .map(|n| n.min(bank::MAX_BINS)),
         ..Look::default()
     };
     let number = |key: &str| get(key).and_then(|v| v.trim().parse::<f32>().ok());
@@ -7507,6 +7521,7 @@ mod look_tests {
             spec.demand,
             Some(bank::Demand::new(128, 2, bank::Scale::Log))
         );
+        assert_eq!(look.bands, Some(128), "the design's own number of bands");
         let plain = spectrum_from_theme(SECTION, "plain", (100, 50), &settings(), "").unwrap();
         assert!(plain.look.is_none());
         let old = spectrum_from_theme(SECTION, "old", (100, 50), &settings(), "").unwrap();
@@ -7516,6 +7531,23 @@ mod look_tests {
         assert_eq!(defaults.peak_hold_ms, 500);
         assert_eq!(defaults.gravity, 3.8);
         assert_eq!(defaults.level_range, (-60.0, 0.0));
+    }
+
+    #[test]
+    fn a_design_reads_its_own_number_of_bands_from_its_bins() {
+        const TEXT: &str = "[few]\nstyle = bars\nbins = 64\n\n[none]\nstyle = bars\n\n[over]\nstyle = dots\nbins = 290\n\n[odd]\nstyle = graph\nbins = many\n\n[zero]\nstyle = bars\nbins = 0\n";
+        let bands = |section: &str| {
+            spectrum_from_theme(TEXT, section, (100, 50), &settings(), "")
+                .unwrap()
+                .look
+                .expect("a design")
+                .bands
+        };
+        assert_eq!(bands("few"), Some(64));
+        assert_eq!(bands("none"), None, "it draws what its theme measures");
+        assert_eq!(bands("over"), Some(256), "no more than a bank can hold");
+        assert_eq!(bands("odd"), None);
+        assert_eq!(bands("zero"), None);
     }
 
     #[test]

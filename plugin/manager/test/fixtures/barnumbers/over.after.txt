@@ -1,0 +1,9 @@
+[a]
+style = bars
+bins = 256
+[b]
+style = bars
+bins = 256
+[c]
+style = waterfall
+bins = 256

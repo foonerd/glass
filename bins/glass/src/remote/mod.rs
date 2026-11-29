@@ -6,6 +6,7 @@
 
 #[cfg(target_os = "linux")]
 pub mod alsa;
+pub mod bars;
 pub mod config;
 pub mod exit;
 pub mod gallery;
@@ -45,6 +46,11 @@ pub struct Status {
     pub refused: u64,
     pub theme: String,
     pub meter: String,
+    /// The bars of the spectrum design on show: how many it draws of how
+    /// many the player's theme is measured in; empty where the meter has
+    /// no such design.
+    #[serde(default)]
+    pub bars: String,
     pub screen: [u32; 2],
     pub synced: String,
     pub player_release: String,

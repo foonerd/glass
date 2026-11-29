@@ -244,6 +244,18 @@ test('slow: a rate the display lowered, a rate above what suits the board, and w
   assert.strictEqual(one(diagnose('face', f), 'evo-guard').kind, 'note');
   f.status.evo.guard = { on: false, px: 6, every: 3 };
   assert.ok(!kinds(diagnose('face', f)).includes('note:evo-guard'));
+  // The spectrum of the theme on show has sections of different numbers of bars: a note under the look and under other, with the numbers and where it is put back; one number, or no spectrum, nothing.
+  f = healthy(); f.status.bars = { measured: 256, differ: true, min: 64, max: 256, uncorrected: [] };
+  assert.deepStrictEqual(one(diagnose('look', f), 'bars-differ').with, { theme: '1280x720_theme', min: 64, max: 256, to: 256 });
+  assert.strictEqual(one(diagnose('other', f), 'bars-differ').kind, 'note');
+  assert.ok(!kinds(diagnose('look', f)).includes('note:bars-uncorrected'));
+  f.status.bars = { measured: 128, differ: false, min: 128, max: 128, uncorrected: [] };
+  assert.ok(!kinds(diagnose('look', f)).includes('note:bars-differ'), 'every section says the same');
+  f.status.bars = null;
+  assert.ok(!kinds(diagnose('look', f)).includes('note:bars-differ'), 'no spectrum');
+  // Themes the one-time correction could not read or write: named.
+  f.status.bars = { measured: 0, differ: false, min: 0, max: 0, uncorrected: ['1280x720_a', '1280x720_b'] };
+  assert.deepStrictEqual(one(diagnose('look', f), 'bars-uncorrected').with, { themes: '1280x720_a, 1280x720_b' });
   // The More sheet's arrows step the theme's meters and the theme on show has one: a note where the touch, the face or the look is asked about; more meters, the themes stepped, or the buttons hidden, nothing.
   f = healthy(); f.status.evo.arrows = 'meters'; f.status.evo.meters = 1;
   assert.deepStrictEqual(one(diagnose('touch', f), 'evo-arrows').with, { theme: '1280x720_theme' });

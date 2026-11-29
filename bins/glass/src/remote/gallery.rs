@@ -633,7 +633,7 @@ fn thumb_name(meter: &str) -> String {
 }
 
 /// A short stable key for a folder's path (FNV-1a).
-fn key_of(path: &Path) -> String {
+pub(super) fn key_of(path: &Path) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in path.to_string_lossy().bytes() {
         hash ^= u64::from(byte);

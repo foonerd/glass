@@ -1,0 +1,8 @@
+[a]
+style = bars
+bins = 128
+[b]
+style = bars
+bins = 128
+[c]
+style = bars

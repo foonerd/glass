@@ -1,0 +1,5 @@
+[black-white]
+spectrum.x = 100
+bar.width = 12
+bar.gap = 3
+steps = 25

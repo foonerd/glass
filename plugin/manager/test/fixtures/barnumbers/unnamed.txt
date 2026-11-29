@@ -1,0 +1,5 @@
+[a]
+style = bars
+channels = 2
+[b]
+style = dots

@@ -371,7 +371,19 @@ pub fn bar_level(look: &Look, amplitude: f32, weighting_db: f32) -> f32 {
 /// and put on the bar scale.
 fn analyser(spec: &SpectrumSpec, input: &Input) -> Option<Analyser> {
     let look = spec.look.clone()?;
-    let bins = input.bins.bank[0].len();
+    // A design draws the number of bands its own `bins` says, gathered
+    // from the bank its theme was measured with; never more than were
+    // measured. One that names none draws the bank as it is.
+    let measured = input.bins.bank[0].len();
+    let bins = look.bands.filter(|&n| n < measured).unwrap_or(measured);
+    let own = [
+        bank::gathered(&input.bins.bank[0], bins),
+        bank::gathered(&input.bins.bank[1], bins),
+    ];
+    let own_held = [
+        bank::gathered(&input.bins.hold[0], bins),
+        bank::gathered(&input.bins.hold[1], bins),
+    ];
     if bins == 0 {
         return Some(Analyser {
             look,
@@ -420,26 +432,20 @@ fn analyser(spec: &SpectrumSpec, input: &Input) -> Option<Analyser> {
     let (levels, hold, stereo) = if spec.channel != lead::SpectrumChannel::Mean {
         let ch = usize::from(spec.channel == lead::SpectrumChannel::Right);
         (
-            [map(&input.bins.bank[ch]), Vec::new()],
-            [map(&input.bins.hold[ch]), Vec::new()],
+            [map(&own[ch]), Vec::new()],
+            [map(&own_held[ch]), Vec::new()],
             false,
         )
     } else if one || matches!(look.layout, lead::Layout::Single) {
         (
-            [
-                map(&mean(&input.bins.bank[0], &input.bins.bank[1])),
-                Vec::new(),
-            ],
-            [
-                map(&mean(&input.bins.hold[0], &input.bins.hold[1])),
-                Vec::new(),
-            ],
+            [map(&mean(&own[0], &own[1])), Vec::new()],
+            [map(&mean(&own_held[0], &own_held[1])), Vec::new()],
             false,
         )
     } else {
         (
-            [map(&input.bins.bank[0]), map(&input.bins.bank[1])],
-            [map(&input.bins.hold[0]), map(&input.bins.hold[1])],
+            [map(&own[0]), map(&own[1])],
+            [map(&own_held[0]), map(&own_held[1])],
             true,
         )
     };
@@ -1263,6 +1269,89 @@ mod analyser_tests {
         };
         assert!((bar_level(&linear, 0.25, 0.0) - 0.5).abs() < 0.001);
         assert_eq!(bar_level(&linear, 1.0, 0.0), 1.0);
+    }
+
+    /// The analyser of one design over a bank of `measured` bands with one
+    /// band at full scale on the left, the design naming `bands` of its own.
+    fn analyser_of(bands: Option<usize>, measured: usize, lit: usize) -> Analyser {
+        let skin = SkinDesc {
+            spectra: vec![SpectrumSpec {
+                x: 0,
+                y: 0,
+                w: 1280,
+                h: 400,
+                look: Some(Look {
+                    bands,
+                    layout: lead::Layout::DualVertical,
+                    ..Look::default()
+                }),
+                ..SpectrumSpec::default()
+            }],
+            ..SkinDesc::default()
+        };
+        let mut left = vec![0.0f32; measured];
+        left[lit] = 1.0;
+        let input = Input {
+            heard: Vec::new(),
+            movie: None,
+            picture: None,
+            language: String::new(),
+            play_here: Default::default(),
+            queue: Default::default(),
+            browse: None,
+            queue_art: Default::default(),
+            standby: false,
+            themes: None,
+            queue_position: None,
+            levels: Levels::default(),
+            bins: Bins {
+                values: Vec::new(),
+                bank: [left.clone(), vec![0.0; measured]],
+                hold: [left, vec![0.0; measured]],
+                scale: bank::Scale::Log,
+                onsets: 0,
+            },
+            metadata: Metadata::default(),
+            weather: None,
+        };
+        step(&skin, &input)
+            .analysers
+            .into_iter()
+            .next()
+            .expect("an analyser")
+    }
+
+    #[test]
+    fn a_design_draws_the_number_of_bands_its_own_bins_says() {
+        // The theme was measured with 256 bands; this design says 64.
+        let own = analyser_of(Some(64), 256, 130);
+        assert_eq!(own.edges.len(), 64, "64 bars, not the 256 measured");
+        assert_eq!((own.levels[0].len(), own.levels[1].len()), (64, 64));
+        assert_eq!(own.hold[0].len(), 64);
+        assert_eq!(
+            own.edges,
+            bank::edges(64, bank::Scale::Log),
+            "on its own 64 bands"
+        );
+        // The sound in measured band 130 lies in the design's band 32, at
+        // the level it was measured at; its neighbours are still.
+        let full: Vec<usize> = (0..64).filter(|i| own.levels[0][*i] == 1.0).collect();
+        assert_eq!(full, [32]);
+        assert_eq!(own.hold[0][32], 1.0);
+        assert!(
+            own.levels[1].iter().all(|v| *v == 0.0),
+            "the right is silent"
+        );
+        // A design that names none draws what its theme was measured with.
+        assert_eq!(analyser_of(None, 256, 130).levels[0].len(), 256);
+        // The measured number itself: as measured.
+        assert_eq!(analyser_of(Some(256), 256, 130).levels[0].len(), 256);
+        // More than were measured cannot be drawn: what was measured.
+        assert_eq!(analyser_of(Some(256), 64, 30).levels[0].len(), 64);
+        // Every number in between is the design's own.
+        for n in [32usize, 48, 96, 128, 196, 250] {
+            assert_eq!(analyser_of(Some(n), 256, 130).levels[0].len(), n, "{n}");
+        }
     }
 
     #[test]

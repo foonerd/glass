@@ -315,6 +315,17 @@ pub struct Overrides {
 
 static OVERRIDES: std::sync::Mutex<Option<Overrides>> = std::sync::Mutex::new(None);
 
+/// Whether a design draws the number of bands its own `bins` names: so,
+/// unless this display is told otherwise. A remote of a player older than
+/// the first that makes its themes' files say what they show draws as that
+/// player does, each design at what the theme is measured with.
+static OWN_BANDS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Say whether designs follow their own number of bands from here on.
+pub fn follow_own_bands(on: bool) {
+    OWN_BANDS.store(on, std::sync::atomic::Ordering::Release);
+}
+
 /// Apply overrides to every later read of the installed configuration.
 pub fn set_overrides(overrides: Overrides) {
     if let Ok(mut slot) = OVERRIDES.lock() {
@@ -3538,6 +3549,13 @@ pub fn installed_skin_named(meter: Option<&str>) -> SkinDesc {
                         )
                     })
                     .collect();
+                if !OWN_BANDS.load(std::sync::atomic::Ordering::Acquire) {
+                    for spec in &mut skin.spectra {
+                        if let Some(look) = spec.look.as_mut() {
+                            look.bands = None;
+                        }
+                    }
+                }
                 skin.spectrum_max = settings.max_value;
             }
         }

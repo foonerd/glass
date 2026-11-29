@@ -39,6 +39,7 @@ const automaticBackup = require('./manager/update').automaticBackup;
 const facelook = require('./manager/facelook');
 const component = require('./manager/component');
 const moviedecoder = require('./manager/moviedecoder');
+const barnumbers = require('./manager/barnumbers');
 const { compact: compactQueue } = require('./manager/queue');
 const themefolder = require('./manager/themefolder');
 const enginefiles = require('./manager/enginefiles');
@@ -517,6 +518,90 @@ Glass.prototype.setLogSettings = function (data) {
 
 // Start the display again when it is up, so it reads its settings and its
 // log level afresh; says whether there was one to start again.
+// ---- A design's own number of bars -------------------------------------
+// A design of a spectrum theme draws the number of bars its own `bins`
+// names. A theme written before that was drawn whole at its biggest
+// number, whatever each design said. manager/barnumbers.js makes such a
+// file say what it showed, so it looks the same when its numbers are
+// followed: once for every theme the player holds when it first starts as
+// a version that follows them, and for one theme when the Manager asks.
+
+// Where the spectrum themes' folders stand.
+Glass.prototype.spectrumThemesBase = function () {
+    this.loadConfigs();
+    return (typeof base_folder_S === 'string' && base_folder_S.length > 1) ? base_folder_S : DATA_DIR + '/templates_spectrum/';
+};
+
+// The one-time correction, and what its marker records; null where it
+// could not be looked at.
+Glass.prototype.evenBarNumbers = function () {
+    var self = this;
+    try {
+        var done = barnumbers.correctOnce(DATA_DIR, self.spectrumThemesBase(), pluginVersion);
+        if (!done.ran) { return done.record; }
+        var themes = Object.keys(done.record.themes);
+        var failed = Object.keys(done.record.failed);
+        self.logger.info(id + 'bars: the themes\' numbers of bars looked through once: ' +
+            (themes.length ? themes.length + ' made to say what they showed (' + themes.join(', ') + ')' : 'every theme says what it shows') +
+            (failed.length ? '; ' + failed.length + ' could not be read or written (' + failed.join(', ') + ')' : ''));
+        if (done.markerError) { self.logger.warn(id + 'bars: the record could not be kept, so the themes are looked through again at the next start: ' + done.markerError); }
+        return done.record;
+    } catch (e) {
+        self.logger.warn(id + 'bars: ' + (e && e.message ? e.message : e));
+        return null;
+    }
+};
+
+// The bars of the theme on show for the sheet, Find a problem and the
+// report: what its spectrum is measured at, the numbers its sections name
+// where they differ, and the themes the one-time correction could not
+// read or write. Null where the theme has no spectrum and nothing failed.
+Glass.prototype.barStatus = function () {
+    var self = this;
+    var facts = self.barFacts(self.activeTheme());
+    var record = self.barRecord();
+    var uncorrected = record && record.failed ? Object.keys(record.failed) : [];
+    if (!facts && !uncorrected.length) { return null; }
+    var named = facts ? facts.designs.map(function (d) { return d.bins; }).filter(function (n) { return n > 0; }) : [];
+    return {
+        measured: facts ? facts.measured : 0,
+        differ: !!(facts && facts.differ),
+        min: named.length ? Math.min.apply(null, named) : 0,
+        max: named.length ? Math.max.apply(null, named) : 0,
+        uncorrected: uncorrected
+    };
+};
+
+// What the correction recorded when it ran, or null.
+Glass.prototype.barRecord = function () {
+    try { return barnumbers.marker(DATA_DIR); } catch (e) { return null; }
+};
+
+// What a theme's file says of its designs' numbers, or null where the
+// theme has no spectrum.
+Glass.prototype.barFacts = function (folder) {
+    if (!safeFolderName(folder)) { return null; }
+    try { return barnumbers.facts(this.spectrumThemesBase() + folder + '/spectrum.txt'); } catch (e) { return null; }
+};
+
+// One theme's numbers evened at the Manager's word: every design set to
+// what the theme is measured at. The display starts again where it is the
+// theme on show, so the file is read anew.
+Glass.prototype.evenThemeBars = function (folder) {
+    var self = this;
+    if (!safeFolderName(folder)) { return { error: 'invalid' }; }
+    var result = barnumbers.correctFile(self.spectrumThemesBase() + folder + '/spectrum.txt');
+    if (result.error) {
+        self.logger.warn(id + 'bars: ' + folder + ' not evened: ' + result.error);
+        return { error: 'not-written', message: result.error };
+    }
+    if (result.changed.length) {
+        self.logger.info(id + 'bars: ' + folder + ' evened at the Manager\'s word: ' + result.changed.length + ' designs set to ' + result.measured);
+        if (folder === self.activeTheme()) { self.relaunchDisplay(); }
+    }
+    return { changed: result.changed, measured: result.measured || 0 };
+};
+
 Glass.prototype.relaunchDisplay = function () {
     var self = this;
     var running = !!(self.meterChild && self.meterChild.exitCode === null);
@@ -1792,6 +1877,11 @@ Glass.prototype.onStart = function () {
         self.refuseForLegacy();
         return libQ.reject(new Error('PeppyMeter Screensaver is enabled'));
     }
+
+    // Before any display is started: the themes' numbers of bars as their
+    // designs showed them, once, so that the first frame is drawn from
+    // files that say what they show.
+    self.evenBarNumbers();
 
     if (fs.existsSync(runFlag)) { fs.removeSync(runFlag); }
     try { if (fs.existsSync(dismissFile)) fs.removeSync(dismissFile); } catch (e) {}
@@ -7658,6 +7748,7 @@ Glass.prototype.statusInfo = function () {
         headless: self.config.get('headless') === true,
         timeout: parseInt(self.config.get('timeout'), 10) || 0,
         activeTheme: self.activeTheme(),
+        bars: self.barStatus(),
         themeMissing: self.themeMissing(),
         lead: leadMs((meterConfig && meterConfig.current) || {}),
         themeRule: self.themeRuleFact(),

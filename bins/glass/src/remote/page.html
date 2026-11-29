@@ -607,6 +607,7 @@
       ['Channel', st.connected ? 'connected' : 'not connected'],
       ['Frames', (st.rate ? 'drawn at ' + st.rate + ' a second · ' : '') + (st.frames_per_s ? 'received ' + st.frames_per_s.toFixed(0) + ' a second' : 'none') + (st.refused ? ' (' + st.refused + ' refused)' : '')],
       ['Theme', st.theme ? st.theme + (st.meter ? ' · ' + st.meter : '') : ''],
+      ['Spectrum bars', st.bars || ''],
       ['Screen', st.screen && st.screen[0] ? st.screen[0] + 'x' + st.screen[1] : ''],
       ['On the screen', onScreenWords(st)],
       ['Synced', st.synced || '']].concat(state.face ? [['Glass interface', st.face_shown ? 'shown' : 'not shown'], ['Controls', st.controls || (st.face_shown ? 'not drawn yet' : '')]] : []).concat([
