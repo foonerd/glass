@@ -1,6 +1,6 @@
 {
   "name": "glass",
-  "version": "0.11.53",
+  "version": "0.11.54",
   "description": "Glass: VU meters, spectrum, turntables and reels on the player's display",
   "main": "index.js",
   "author": "foonerd; audio path from PeppyMeter Screensaver by 2aCD (original) and Just a Nerd",
@@ -34,6 +34,6 @@
       "amd64"
     ],
     "details": "Glass draws VU meters, spectrum analysers, turntables and tape decks on the player's display from PeppyMeter themes. It is a native display, one small binary, with no Python and no browser in the path. Glass replaces PeppyMeter Screensaver: only one of the two may be enabled.",
-    "changelog": "0.11.53 On a remote that keeps a theme of its own, glass-evo's Themes tile and its arrows on the themes change that remote, never the player; a remote draws the previews of a folder's themes itself."
+    "changelog": "0.11.54 A drawing of previews no longer ends well without a picture, and a remote says exactly why a folder theme's preview could not be drawn."
   }
 }

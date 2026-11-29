@@ -2,6 +2,17 @@
 
 All notable changes to Glass are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.54] - 2026-11-29
+
+### Fixed
+
+- **A run that draws previews no longer ends well without a picture.** The display's snapshot run, which draws the Manager's previews of a theme, the packager's, and a remote's own previews of a folder's themes, counted a meter's settle time from the start of the run: where the start took longer than that time, nothing was saved for the meter and the run still called itself done. A picture that could not be written was only said, and the run ended well all the same. A meter is now saved once a frame of it was drawn and has stood its settle time; a meter of which no frame comes within twenty seconds is given up and said; and a run that wrote no picture ends in failure with its reason.
+- **A remote says exactly why a folder theme's preview could not be drawn, and puts a drawn one in place more patiently.** Its log gave one sentence for three different faults. It now names the one that happened: the drawing's own last words, a folder or a thumbnail that is not there, or a picture that could not be put in place, with the system's word on why. A drawn picture is moved in place over several tries and copied where the move is refused each time, as a virus scanner on Windows may hold a file that was just written. For the report from the forum of a Windows remote whose gallery of a folder's themes showed the names without pictures.
+
+### Diagnostics
+
+A remote's log, and so its report, carries the exact reason where a preview could not be drawn. Troubleshooting's line on a gallery with names and no pictures says where to read it. Find a problem and the sheet are as they were.
+
 ## [0.11.53] - 2026-11-29
 
 ### Changed
