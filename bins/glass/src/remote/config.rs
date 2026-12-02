@@ -577,6 +577,22 @@ impl Default for RemoteConfig {
 
 impl RemoteConfig {
     /// The file, or the default when there is none or it cannot be read.
+    /// What a display starts from where no settings file is there yet, an
+    /// app just installed: the defaults, and for a display that carries
+    /// the Glass interface the interface shown always. Who installs the
+    /// build with the interface wants it on this screen, whoever holds
+    /// the player's; following the player's screen is the first choice of
+    /// "This remote shows", one setting away. A settings file that is
+    /// there keeps what it says, and one from before the choice existed
+    /// keeps following.
+    pub fn first(with_face: bool) -> Self {
+        let mut config = Self::default();
+        if with_face {
+            config.face = FaceShown::Always;
+        }
+        config
+    }
+
     pub fn load(path: &Path) -> (Self, Option<String>) {
         match std::fs::read(path) {
             Ok(bytes) => match serde_json::from_slice::<RemoteConfig>(&bytes) {
@@ -826,6 +842,45 @@ pub fn config_path(given: Option<&str>) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_first_start_of_the_build_with_the_interface_shows_it_always() {
+        assert_eq!(RemoteConfig::first(true).face, FaceShown::Always);
+        assert!(RemoteConfig::first(true).face.shows("kiosk"));
+        // A display without the interface has nothing to show: as it was.
+        assert_eq!(RemoteConfig::first(false).face, FaceShown::Follow);
+        // Nothing else of the first settings differs from the defaults.
+        let mut first = RemoteConfig::first(true);
+        first.face = FaceShown::Follow;
+        assert_eq!(first, RemoteConfig::default());
+    }
+
+    #[test]
+    fn a_settings_file_that_is_there_keeps_what_it_says_of_the_interface() {
+        let dir = std::env::temp_dir().join(format!("glass-remote-first-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        // From before the choice existed: no word of it, and it follows.
+        let path = dir.join("before.json");
+        std::fs::write(&path, r#"{ "name": "panel", "page_port": 5583 }"#).unwrap();
+        let (config, note) = RemoteConfig::load(&path);
+        assert_eq!(note, None);
+        assert_eq!(config.face, FaceShown::Follow);
+        // Written by any release since: its word stands, whichever it is.
+        for (word, face) in [
+            ("follow", FaceShown::Follow),
+            ("always", FaceShown::Always),
+            ("off", FaceShown::Off),
+        ] {
+            let path = dir.join(format!("{word}.json"));
+            std::fs::write(&path, format!(r#"{{ "name": "panel", "face": "{word}" }}"#)).unwrap();
+            assert_eq!(RemoteConfig::load(&path).0.face, face);
+        }
+        // What a first start writes is read back as written.
+        let path = dir.join("first.json");
+        RemoteConfig::first(true).save(&path).unwrap();
+        assert_eq!(RemoteConfig::load(&path).0.face, FaceShown::Always);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn following_shows_the_same_meter_unless_told_otherwise() {

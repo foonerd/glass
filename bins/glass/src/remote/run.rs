@@ -967,9 +967,26 @@ pub fn remote_main(
     super::upgrade::after_handover();
     let config_path = super::config::config_path(config_file);
     let cache_dir = crate::cache_dir(run.cache.as_deref());
-    let (mut config, note) = RemoteConfig::load(&config_path);
+    // No settings file yet is an app just installed: its first settings,
+    // which for the build with the Glass interface show it always.
+    let first_start = matches!(
+        std::fs::metadata(&config_path),
+        Err(ref err) if err.kind() == std::io::ErrorKind::NotFound
+    );
+    let (mut config, note) = if first_start {
+        (RemoteConfig::first(face.is_some()), None)
+    } else {
+        RemoteConfig::load(&config_path)
+    };
     if let Some(note) = note {
         eprintln!("glass: {note}");
+    }
+    if first_start && face.is_some() {
+        logline::say!(
+            Info,
+            "remotes",
+            "a first start, no settings file yet: this remote shows the Glass interface always (\"This remote shows\", on its page, has the other choices)"
+        );
     }
     if let Some(name) = name {
         config.name = name;

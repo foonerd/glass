@@ -373,7 +373,7 @@
       // The ALSA device is a Linux remote's choice; the field stays away elsewhere.
       var os = String(s.prerequisites && s.prerequisites.os || '').toLowerCase();
       ['ph-device-row', 'ph-device-help'].forEach(function (id) { $(id).classList.toggle('hidden', os.indexOf('linux') === -1); });
-      $('face-help').textContent = s.face ? 'This remote is the bundle: the display with ' + s.face + ' in it, a clock and the date when the player stands still and a bar of controls. The first choice shows them when the player\'s own screen does, which is when glass-evo holds it. The controls need a touch screen or a mouse here; the clock needs neither.' : '';
+      $('face-help').textContent = s.face ? 'This remote is the bundle: the display with ' + s.face + ' in it, a clock and the date when the player stands still and a bar of controls. As installed this remote shows them always, whoever holds the player\'s screen. The first choice shows them only when the player\'s own screen does, which is when glass-evo holds it. The controls need a touch screen or a mouse here; the clock needs neither.' : '';
       $('paths').textContent = 'Configuration: ' + s.configPath + ' · cache: ' + s.cache;
       renderUpgrade(s);
       renderStatus(s.status);
