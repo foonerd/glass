@@ -2,6 +2,17 @@
 
 All notable changes to Glass are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.65] - 2026-12-02
+
+### Changed
+
+- **The remote page's Status says why the Glass interface is shown or not, and what would show it.** The row "Glass interface" read "shown" or "not shown" and nothing more; the reason was in the remote's log alone. The row now gives it: this remote follows the player's screen, and who holds that screen; or this remote shows the interface always; or it is set to the theme alone. Where the interface is not shown because the kiosk holds the player's screen, the row names the choice that shows it whatever the player's screen does, and the panel that has it. The remote's report carries the same words.
+- **Two rows of the Status no longer stand empty.** "Spectrum bars" says that none are measured yet, and "Controls" that there are none while the interface is not shown.
+
+### Diagnostics
+
+This is one for a remote: its Status panel and its report. Troubleshooting's line on a bundle that shows the theme alone now points at the row. Find a problem and the player's sheet are as they were.
+
 ## [0.11.64] - 2026-12-02
 
 ### Fixed
