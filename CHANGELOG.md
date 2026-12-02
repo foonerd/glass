@@ -2,6 +2,20 @@
 
 All notable changes to Glass are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.67] - 2026-12-02
+
+### Fixed
+
+- **A remote's Status no longer keeps the bar's word of an earlier session.** After the Glass interface had been shown and a session began without it (the player's screen back with the kiosk under a remote that follows it, or the remote set to the theme alone), the row "Controls" went on reading "shown, the look's word" beside "Glass interface: not shown". The word is a session's own now: a session that begins without the interface reads "none: the Glass interface is not shown", and one with it says its own word anew. The remote's report carries the same.
+
+### Changed
+
+- **The Status row "The movie" no longer stands empty.** It reads "none" where no picture of a video file is shown, and the Android app, which shows none, says so.
+
+### Diagnostics
+
+This is one for a remote: its Status panel and its report. Find a problem, the player's sheet and Troubleshooting are as they were.
+
 ## [0.11.66] - 2026-12-02
 
 ### Changed
