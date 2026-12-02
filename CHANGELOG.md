@@ -2,6 +2,16 @@
 
 All notable changes to Glass are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.60] - 2026-12-02
+
+### Fixed
+
+- **A remote with a theme of its own takes the player's other settings as they change.** A remote set to "An own theme of the player's" or "A theme from a folder on this machine" keeps that theme whatever the player shows, and for that it never started its session again when the player's settings changed. So it also took everything else the player hands a display only when its session next began for a reason of its own: who holds the player's screen, the look of the Glass interface, the settings every display takes. With "This remote shows" at "the Glass interface while glass-evo holds the player's screen", such a remote kept the interface after the player's screen went back to the kiosk, and lost it at the next change of any of its own settings; it kept an old look the same way. A remote that follows the player's theme always took all of it at once. A remote with a theme of its own now asks the player when the player's settings change, and starts again only where something it takes of them changed. A change of the player's theme or meters starts nothing on it, as before.
+
+### Diagnostics
+
+The remote's log says when it starts again for this: "the player's settings changed in what this remote takes of them", then "around again". Troubleshooting's line on a bundle that shows the theme alone holds as it stands, and now for every way a remote takes its theme. Find a problem and the sheet are as they were: the player's sheet lists its remotes, not what each has taken.
+
 ## [0.11.59] - 2026-12-02
 
 ### Fixed
