@@ -2,6 +2,16 @@
 
 All notable changes to Glass are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.68] - 2026-12-02
+
+### Changed
+
+- **A fresh install of the remote with the Glass interface shows the interface always.** "This remote shows", in the panel The Glass interface of the remote's page, stood at its first choice on a fresh install: the interface while glass-evo holds the player's screen, the theme alone while the kiosk does. Whoever installed the build with the interface beside a player that keeps its kiosk saw no interface until that choice was found. A remote started with no settings yet now begins at "the Glass interface always": the interface on this screen, whoever holds the player's. Following the player's screen remains the first choice, one setting away. A remote that has its settings keeps them through the upgrade, whatever they say, and one whose settings are from before the choice existed keeps following. The remote without the interface is as it was. The remote's log says so at that first start, and the help under the choice says what a fresh install shows.
+
+### Diagnostics
+
+None new is needed: the Status row "Glass interface" says which choice is in force and why, the remote's log says it where a session begins, and Troubleshooting's line on a bundle that shows the theme alone holds for a remote set to its first choice.
+
 ## [0.11.67] - 2026-12-02
 
 ### Fixed
