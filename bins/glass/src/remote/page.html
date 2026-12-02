@@ -308,7 +308,10 @@
     if (u.phase === 'installing' || u.phase === 'restarting') restarting(s);
     else if (idle && state.restarting && state.restarting.version === p.version && !state.following) state.restarting = null;
     var lines = ['This remote is ' + p.name + ' ' + p.version + (p.name === 'Glass' ? '.' : ', on Glass ' + s.release + '.')];
-    if (u.latest) lines.push((u.available ? 'The release offered is ' + u.latest.version : 'That is the release offered') + (u.latest.test ? ', a test release' : '') + (u.latest.source === 'player' ? ', from the player\'s shelf.' : '.'));
+    // Three cases: a release to take, the release that runs, and a remote
+    // ahead of the one offered (a test release running, the latest older).
+    var ahead = u.latest && !u.available && laterVersion(p.version, u.latest.version);
+    if (u.latest) lines.push((u.available ? 'The release offered is ' + u.latest.version : ahead ? 'This remote is ahead of the release offered, ' + u.latest.version : 'That is the release offered') + (u.latest.test ? ', a test release' : '') + (u.latest.source === 'player' ? ', from the player\'s shelf.' : '.'));
     var doing = { checking: 'Looking at the releases.', installing: 'Putting it in place.', restarting: 'Starting again as the new version.' }[u.phase];
     if (u.phase === 'downloading') doing = 'Fetching ' + (u.latest ? u.latest.version : '') + (u.latest && u.latest.bytes ? ', ' + Math.round((u.done || 0) * 100 / u.latest.bytes) + '%' : '') + '.';
     if (doing) lines.push(doing);
@@ -448,6 +451,15 @@
     names.filter(Boolean).sort(function (a, c) { return c.length - a.length; }).forEach(function (n) { out = out.split(n).join('(host hidden)'); });
     return out;
   }
+  // Whether version a is later than version b, by their numbers.
+  function laterVersion(a, b) {
+    var x = String(a || '').split('.'), y = String(b || '').split('.');
+    for (var i = 0; i < Math.max(x.length, y.length); i++) {
+      var m = parseInt(x[i], 10) || 0, n = parseInt(y[i], 10) || 0;
+      if (m !== n) return m > n;
+    }
+    return false;
+  }
   function rowsText(rows) { return rows.map(function (r) { return '  ' + r[0] + ': ' + (r[2] && r[2][1] ? '[' + String(r[2][1]).toUpperCase() + '] ' : '') + String(r[1]).replace(/\n/g, '\n    '); }).join('\n'); }
   function playerRows(b) {
     var p = b.player || {}; var s = p.status;
@@ -479,7 +491,7 @@
       ['Firewall rules for this remote', rowsText(c.rules)],
       ['Assets', rowsText(assetsRows(view, false))],
       ['Prerequisites', rowsText(prereqRows(view))],
-      ['Version', rowsText([['upgrade', (b.upgrade && b.upgrade.latest) ? 'offered ' + b.upgrade.latest.version + (b.upgrade.latest.test ? ' (a test release)' : '') : 'not looked at'], ['test releases', b.config && b.config.test_releases ? 'offered' : 'not offered']])],
+      ['Version', rowsText([['upgrade', (b.upgrade && b.upgrade.latest) ? 'offered ' + b.upgrade.latest.version + (b.upgrade.latest.test ? ' (a test release)' : '') + (b.product && laterVersion(b.product.version, b.upgrade.latest.version) ? ' · this remote is ahead of it' : '') : 'not looked at'], ['test releases', b.config && b.config.test_releases ? 'offered' : 'not offered']])],
       ['Player', rowsText(playerRows(b))],
       ['This remote\'s last log lines', (b.log || []).slice(-80).map(function (l) { return '  ' + new Date(l[0] * 1000).toLocaleTimeString() + ' ' + l[1]; }).join('\n')]
     ];
