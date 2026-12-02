@@ -2,6 +2,16 @@
 
 All notable changes to Glass are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.62] - 2026-12-02
+
+### Fixed
+
+- **A remote says what it draws with, whichever screen opened its window.** A remote's settings page and its report name the driver and the renderer its window draws with, and warn where that is software. They were recorded only where a session opened the window. Where the status screen had opened it first, as on a fresh install with no player set yet, or when the player could not be reached as the remote started, the session kept that window and the record was never made: the page and the report said "no window yet (headless, or not opened)" for as long as the remote ran, while it drew. On a Windows machine without a graphics driver the warning that the window is drawn in software was lost the same way. The record is now made wherever the window is opened.
+
+### Diagnostics
+
+This is one: the Prerequisites row "draws with" on the remote's page, and the same line of its report, are right from the first screen on. Find a problem and the player's sheet are as they were.
+
 ## [0.11.61] - 2026-12-02
 
 ### Added
