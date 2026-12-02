@@ -1,6 +1,10 @@
+// Maven Central answers a shared build machine "429 Too Many Requests" for
+// minutes on end. Google's own mirror of it is asked before it, so Maven
+// Central itself is asked only for what the mirror does not have.
 pluginManagement {
     repositories {
         google()
+        maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
         mavenCentral()
         gradlePluginPortal()
     }
@@ -8,6 +12,7 @@ pluginManagement {
 dependencyResolutionManagement {
     repositories {
         google()
+        maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
         mavenCentral()
     }
 }
