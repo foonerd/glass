@@ -2,6 +2,16 @@
 
 All notable changes to Glass are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.59] - 2026-12-02
+
+### Fixed
+
+- **A page left open keeps the bar while nothing on the screen moves.** This is glass-evo's fix; Glass itself is unchanged and carries the number in step. The queue, the browser, the Themes gallery, the Power page and Play here each keep the bar for as long as they stand open. They did so only while they were being drawn again, and over a picture that stands still nothing is drawn again. With a look whose bar leaves on the idle screen (`buttons.idle: leave`), nothing playing, and no clock with seconds behind the page, the bar left six seconds after the last touch and the page went from the screen with it while it stayed open: the next touches were taken by a page nobody could see, and a touch where a row or a card had been acted on it. An open page now keeps the bar in every frame, drawn again or not, on the player's screen, on a remote and in a browser view.
+
+### Diagnostics
+
+None is needed: the bar's presence is the interface's own, and nothing of it reaches a log or the player's status. Find a problem, the sheet and Troubleshooting are as they were.
+
 ## [0.11.58] - 2026-12-02
 
 ### Fixed
