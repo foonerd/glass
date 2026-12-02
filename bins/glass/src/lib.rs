@@ -968,16 +968,7 @@ fn session(
                         surface.grab_after(after, std::path::PathBuf::from(path));
                     }
                     if let Some(remote) = remote.as_deref() {
-                        let monitors = remote::run::monitors_of(&surface);
-                        let (driver, renderer, software) = surface.renderer();
-                        let adapter = surface.adapter().map(str::to_string).unwrap_or_default();
-                        remote.app.set_status(|s| {
-                            s.monitors = monitors;
-                            s.driver = driver;
-                            s.renderer = renderer;
-                            s.software = software;
-                            s.adapter = adapter;
-                        });
+                        remote::run::note_window(&remote.app, &surface);
                     }
                     *window = Some((options, surface));
                 }

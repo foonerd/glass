@@ -650,7 +650,7 @@ fn status_screen(
         *window = None;
         match Surface::open_with(frame.width, frame.height, &options) {
             Ok(surface) => {
-                app.set_status(|s| s.monitors = monitors_of(&surface));
+                note_window(app, &surface);
                 *window = Some((options, surface));
             }
             Err(err) => {
@@ -691,6 +691,25 @@ fn status_screen(
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+/// What a remote's window draws with, and the screens its system reports,
+/// said to the page: recorded wherever a window is opened, by a session or
+/// by the status screen. A session keeps the window it finds, so a remote
+/// whose first window was the status screen's (no player set yet, or the
+/// player not reached as it started) would otherwise never say what it
+/// draws with, nor that it draws in software.
+pub fn note_window(app: &RemoteApp, surface: &Surface) {
+    let monitors = monitors_of(surface);
+    let (driver, renderer, software) = surface.renderer();
+    let adapter = surface.adapter().map(str::to_string).unwrap_or_default();
+    app.set_status(|s| {
+        s.monitors = monitors;
+        s.driver = driver;
+        s.renderer = renderer;
+        s.software = software;
+        s.adapter = adapter;
+    });
 }
 
 /// The screens the window's system reports, for the page's choice.
