@@ -982,6 +982,7 @@ fn session(
         *window = None;
     }
     let mut surface: Option<&mut Surface> = window.as_mut().map(|(_, surface)| surface);
+    let mut window_fit_due = Duration::from_secs(2);
     // The run flag: the player stands it up while it runs, the plugin takes
     // it down to stop the player. A touch, when the theme wants one, leaves
     // the dismiss marker the launcher named so the plugin re-arms its timeout.
@@ -1489,6 +1490,16 @@ fn session(
                 leave = Some("settings changed");
             }
             remote.note(&source, &skin, governor.target(), input.bins.bank[0].len());
+            // Whether the window on the X server is the size the display
+            // draws for: asked two seconds in, once a window manager has
+            // had its say, and every ten seconds after, since one may start
+            // later and a window may be moved to another screen.
+            if started.elapsed() >= window_fit_due {
+                window_fit_due = started.elapsed() + Duration::from_secs(10);
+                if let Some(surface) = surface.as_deref() {
+                    remote::run::note_window_fit(&remote.app, surface);
+                }
+            }
             remote.probe_step(&mut source);
             // The player moved to another meter of the theme: show it too.
             if mirroring {

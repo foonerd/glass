@@ -633,8 +633,8 @@
       ['Theme', st.theme ? st.theme + (st.meter ? ' · ' + st.meter : '') : ''],
       ['Spectrum bars', st.bars || 'none measured yet'],
       ['Screen', st.screen && st.screen[0] ? st.screen[0] + 'x' + st.screen[1] : ''],
-      ['On the screen', onScreenWords(st)],
-      ['Synced', st.synced || '']].concat(state.face ? [['Glass interface', interfaceWords(st)], ['Controls', st.controls || (st.face_shown ? 'not drawn yet' : 'none: the Glass interface is not shown')], ['Theme from the gallery', state.config && state.config.theme_labels ? 'its ways offered: Player, Own, Folder' : 'its ways not offered']] : []).concat([
+      ['On the screen', onScreenWords(st)]].concat(st.window ? [['Window', st.window]] : []).concat([
+      ['Synced', st.synced || '']]).concat(state.face ? [['Glass interface', interfaceWords(st)], ['Controls', st.controls || (st.face_shown ? 'not drawn yet' : 'none: the Glass interface is not shown')], ['Theme from the gallery', state.config && state.config.theme_labels ? 'its ways offered: Player, Own, Folder' : 'its ways not offered']] : []).concat([
       ['Play here', st.play_here ? st.play_here.state + (st.play_here.shape ? ' · ' + st.play_here.shape : '') + (st.play_here.output ? ' · ' + st.play_here.output : '') + (st.play_here.on ? ' · volume ' + st.play_here.gain : '') : ''],
       ['Language of the dates', st.language ? st.language + (state.config && state.config.language ? ' · this remote\'s own' : ' · the player\'s') : ''],
       ['The movie', st.movie || ''],

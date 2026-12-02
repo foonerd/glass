@@ -712,6 +712,33 @@ pub fn note_window(app: &RemoteApp, surface: &Surface) {
     });
 }
 
+/// Whether the window on the X server is the size the display draws for,
+/// said in the Status and, where it changes, in the log: a full screen
+/// that did not take leaves a cut picture, and nothing on the screen says
+/// why. Asked a moment into a session, once a window manager has had its
+/// say, and again through it; said in the log only where it changes.
+pub fn note_window_fit(app: &RemoteApp, surface: &Surface) {
+    let word = match surface.unfitted() {
+        Some(((real_w, real_h), (drawn_w, drawn_h))) => format!(
+            "the X server has this window at {real_w}x{real_h} while the display draws for {drawn_w}x{drawn_h}: the full screen did not take, as where no window manager runs, and the picture is cut. Start a window manager with the X server, or set Window to Windowed in Display below"
+        ),
+        None => String::new(),
+    };
+    if app.status().window == word {
+        return;
+    }
+    if word.is_empty() {
+        logline::say!(
+            Info,
+            "display",
+            "the window is the size the display draws for"
+        );
+    } else {
+        logline::say!(Warn, "display", "{word}");
+    }
+    app.set_status(|s| s.window = word);
+}
+
 /// The screens the window's system reports, for the page's choice.
 pub fn monitors_of(surface: &Surface) -> Vec<super::MonitorInfo> {
     surface

@@ -844,6 +844,107 @@ impl Surface {
         self.last_window
     }
 
+    /// Where the window on an X server is not the size the display draws
+    /// for: the server's size of it, then the display's. On an X server
+    /// with no window manager a window asked to be full screen keeps the
+    /// size it was made at, while SDL goes on as if it had the screen, and
+    /// the picture is then cut. Nothing where the two agree, on any other
+    /// window system, and where the X library cannot be asked.
+    pub fn unfitted(&self) -> Option<((u32, u32), (u32, u32))> {
+        #[cfg(target_os = "linux")]
+        {
+            let real = self.x_window_size()?;
+            let drawn = self.canvas.output_size().ok()?;
+            (real != drawn).then_some((real, drawn))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            None
+        }
+    }
+
+    /// The size the X server holds this window at, asked of the server
+    /// itself: SDL's own figure is the size it asked for. The X11 member of
+    /// the window's information is not named by these bindings; its layout
+    /// is SDL's own: the display, then the window. The X library is the
+    /// one SDL has loaded, found by its name.
+    #[cfg(target_os = "linux")]
+    fn x_window_size(&self) -> Option<(u32, u32)> {
+        use libc::{c_int, c_uint, c_ulong, c_void};
+        use sdl2::sys;
+        type GetGeometry = unsafe extern "C" fn(
+            *mut c_void,
+            c_ulong,
+            *mut c_ulong,
+            *mut c_int,
+            *mut c_int,
+            *mut c_uint,
+            *mut c_uint,
+            *mut c_uint,
+            *mut c_uint,
+        ) -> c_int;
+        // SAFETY: the structure is plain data that SDL fills; all zero is a
+        // valid value of it.
+        let mut info: sys::SDL_SysWMinfo = unsafe { std::mem::zeroed() };
+        let linked = sdl2::version::version();
+        info.version = sys::SDL_version {
+            major: linked.major,
+            minor: linked.minor,
+            patch: linked.patch,
+        };
+        // SAFETY: the window is this surface's own and lives as long as it;
+        // the structure carries the version SDL asks for.
+        let got = unsafe { sys::SDL_GetWindowWMInfo(self.canvas.window().raw(), &mut info) };
+        if got != sys::SDL_bool::SDL_TRUE || info.subsystem != sys::SDL_SYSWM_TYPE::SDL_SYSWM_X11 {
+            return None;
+        }
+        // SAFETY: every member of the union is plain bytes, and SDL has
+        // just filled it.
+        let bytes = unsafe { info.info.dummy };
+        let word = size_of::<usize>();
+        let long = size_of::<c_ulong>();
+        let display = usize::from_ne_bytes(bytes.get(..word)?.try_into().ok()?) as *mut c_void;
+        let window = c_ulong::from_ne_bytes(bytes.get(word..word + long)?.try_into().ok()?);
+        if display.is_null() || window == 0 {
+            return None;
+        }
+        // SAFETY: dlopen with a valid C string; a null handle is the failure.
+        let library = unsafe { libc::dlopen(c"libX11.so.6".as_ptr(), libc::RTLD_LAZY) };
+        if library.is_null() {
+            return None;
+        }
+        // SAFETY: dlsym on an open handle with a valid C string.
+        let symbol = unsafe { libc::dlsym(library, c"XGetGeometry".as_ptr()) };
+        let size = if symbol.is_null() {
+            None
+        } else {
+            let (mut root, mut x, mut y) = (0, 0, 0);
+            let (mut w, mut h, mut border, mut depth) = (0, 0, 0, 0);
+            // SAFETY: the symbol is Xlib's XGetGeometry, whose signature
+            // this is; the display and the window are SDL's own, alive with
+            // this surface, asked from the thread that draws on them; every
+            // out pointer is to a local of the type Xlib writes.
+            let ok = unsafe {
+                let get: GetGeometry = std::mem::transmute(symbol);
+                get(
+                    display,
+                    window,
+                    &mut root,
+                    &mut x,
+                    &mut y,
+                    &mut w,
+                    &mut h,
+                    &mut border,
+                    &mut depth,
+                )
+            };
+            (ok != 0 && w > 0 && h > 0).then_some((w, h))
+        };
+        // SAFETY: the handle is the one opened above; SDL keeps its own.
+        unsafe { libc::dlclose(library) };
+        size
+    }
+
     /// Where fingers lifted since the last take, as raw shares of the panel
     /// before the matrix, for a calibration.
     pub fn take_raw_lifts(&mut self) -> Vec<(f32, f32)> {

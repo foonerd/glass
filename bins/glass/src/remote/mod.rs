@@ -82,6 +82,10 @@ pub struct Status {
     pub renderer: String,
     pub software: bool,
     pub adapter: String,
+    /// Where the window on an X server is not the size the display draws
+    /// for (a full screen that did not take, as with no window manager):
+    /// what is so and what to do, in words; empty where all is as asked.
+    pub window: String,
     /// Whose the player's screen is, as the last sync heard it.
     pub face_owner: String,
     /// Play here on this remote: the switch, the volume, what the sound is
