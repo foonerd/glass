@@ -1,6 +1,6 @@
 {
   "name": "glass",
-  "version": "0.11.57",
+  "version": "0.11.58",
   "description": "Glass: VU meters, spectrum, turntables and reels on the player's display",
   "main": "index.js",
   "author": "foonerd; audio path from PeppyMeter Screensaver by 2aCD (original) and Just a Nerd",
@@ -34,6 +34,6 @@
       "amd64"
     ],
     "details": "Glass draws VU meters, spectrum analysers, turntables and tape decks on the player's display from PeppyMeter themes. It is a native display, one small binary, with no Python and no browser in the path. Glass replaces PeppyMeter Screensaver: only one of the two may be enabled.",
-    "changelog": "0.11.57 The Android app draws the previews of a folder's themes, so the Themes gallery there shows pictures and not names alone; a preview just drawn reaches its card on a slow device too"
+    "changelog": "0.11.58 After a remote starts its session again, its bar and its Themes gallery are where they were; a theme picked leaves the gallery on every screen"
   }
 }

@@ -2,6 +2,21 @@
 
 All notable changes to Glass are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.58] - 2026-12-02
+
+### Fixed
+
+- **After a remote starts its session again, its bar is where it was.** A remote display starts its session again when its theme is changed from the Themes gallery or by the More sheet's arrows, when its settings are saved, and when the player's own settings change; the Glass interface over it stays as it is through all of them. Each session began the clock the interface reads at nothing, and the interface holds when its bar came and when it is to leave against that clock. After such a start a bar that was there was drawn with nothing of it showing, for as long as the session before had run when the bar last came, while its buttons still took touches; a bar that had left stood on the screen for as long. A Themes gallery open at that moment stood open unseen and took the next touch. The interface is now handed one clock for as long as the display runs.
+- **A Themes gallery that stands open on a remote through such a start is answered again.** The gallery asks once for what it shows, and its answer ended with the session. Where the session started again under an open gallery, as when the remote's settings are saved from its page or the player's settings change, the gallery was left on "Asking the player…". The session that begins now asks again in the gallery's place, the player or the remote's own folder, as the remote takes its theme.
+
+### Changed
+
+- **A theme or a variant picked leaves the Themes gallery.** On the player's own screen the display starts again with what was picked, and that shut the gallery. On a remote the Glass interface stays through that start, and the gallery stayed open with it. The gallery is now left by the pick itself, on the player's screen, on a remote and in the Android app alike, and the theme picked is in full view.
+
+### Diagnostics
+
+None is needed: the bar and the gallery are the interface's own, and a remote's log says each start of its session ("around again") as it did. Find a problem, the sheet and Troubleshooting are as they were.
+
 ## [0.11.57] - 2026-11-29
 
 ### Fixed
