@@ -2,6 +2,16 @@
 
 All notable changes to Glass are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.63] - 2026-12-02
+
+### Fixed
+
+- **The Android app starts on a phone whose Android runs with 16 KB memory pages.** Newer Android devices run with memory pages of 16 KB where earlier ones have 4 KB, and a library laid out for 4 KB pages cannot be loaded there. The app's own display, its C++ runtime and its starter were laid out for 16 KB already; the SDL library was not. On such a device the app closed as it started: Android's own loader died loading that library, before a picture was shown. SDL is now built for 16 KB pages too. Nothing changes on a device with 4 KB pages, and the app installs over the one before it with its settings kept.
+
+### Diagnostics
+
+Troubleshooting has a new line for an app that closes the moment it starts on a new phone. Find a problem and the sheet are as they were: a player cannot tell why an app on a phone did not start.
+
 ## [0.11.62] - 2026-12-02
 
 ### Fixed
