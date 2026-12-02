@@ -4634,6 +4634,7 @@ mod browse_tests {
                     ..Default::default()
                 },
             ],
+            modes: Vec::new(),
         });
         let ours = source.poll().themes.expect("this display's answer");
         assert_eq!(ours.serial, 4, "it stands in the player's place");

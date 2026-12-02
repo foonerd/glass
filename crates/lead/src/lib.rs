@@ -3994,8 +3994,26 @@ pub struct ThemeItem {
     pub on_show: bool,
 }
 
+/// One of the ways a remote display takes its theme, for the gallery's
+/// header on that remote: the word the face sends back to choose it
+/// (`id`: `follow`, `own`, `local`), its label, whether it is the one in
+/// force, and whether it can be chosen now.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThemeMode {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub on: bool,
+    #[serde(default)]
+    pub open: bool,
+}
+
 /// The plugin's answer to a `themes` ask: the installed themes (`folder`
-/// empty) or one theme's variants, under the ask's serial.
+/// empty) or one theme's variants, under the ask's serial. `modes` is a
+/// remote display's own and empty everywhere else: the player has no such
+/// choice and its plugin never names one.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Themes {
     #[serde(default)]
@@ -4006,6 +4024,8 @@ pub struct Themes {
     pub items: Vec<ThemeItem>,
     #[serde(default)]
     pub serial: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub modes: Vec<ThemeMode>,
 }
 
 /// Play here, the player's sound on the device that draws the face: whether

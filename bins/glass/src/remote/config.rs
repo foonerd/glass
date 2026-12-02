@@ -25,6 +25,51 @@ pub struct Player {
     /// The theme this remote shows of this player.
     #[serde(default)]
     pub theme: ThemeChoice,
+    /// What this remote had under each of the other ways to take a theme,
+    /// so a change of the way and back finds it again.
+    #[serde(default, skip_serializing_if = "Kept::is_empty")]
+    pub theme_kept: Kept,
+}
+
+/// The theme choice last left behind under each way to take a theme:
+/// following the player (whether its meter is shown too), an own theme of
+/// the player's, a theme from this machine's folder. One setting holds the
+/// way in force; without these a change from an own theme to the player's
+/// and back would have lost the own theme and its meters.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Kept {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow: Option<ThemeChoice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own: Option<ThemeChoice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local: Option<ThemeChoice>,
+}
+
+impl Kept {
+    pub fn is_empty(&self) -> bool {
+        self.follow.is_none() && self.own.is_none() && self.local.is_none()
+    }
+
+    /// Keep a choice under its own way.
+    pub fn keep(&mut self, choice: &ThemeChoice) {
+        let slot = match choice {
+            ThemeChoice::Follow { .. } => &mut self.follow,
+            ThemeChoice::Own { .. } => &mut self.own,
+            ThemeChoice::Local { .. } => &mut self.local,
+        };
+        *slot = Some(choice.clone());
+    }
+
+    /// Each slot holds a choice of its own way, or nothing: a file edited
+    /// by hand may say otherwise.
+    fn tidy(&mut self) {
+        self.follow
+            .take_if(|c| !matches!(c, ThemeChoice::Follow { .. }));
+        self.own.take_if(|c| !matches!(c, ThemeChoice::Own { .. }));
+        self.local
+            .take_if(|c| !matches!(c, ThemeChoice::Local { .. }));
+    }
 }
 
 fn default_manager_port() -> u16 {
@@ -399,6 +444,13 @@ pub struct RemoteConfig {
     /// off unless turned on. Off, the page refuses such uploads.
     #[serde(default)]
     pub upload_install: bool,
+    /// The theme's way in the face's gallery: an extra, off unless turned
+    /// on. On, the gallery's header on this remote names the three ways
+    /// this remote takes its theme, the one in force lit, and a touch on
+    /// another changes to it. Off, the gallery shows none of it and the
+    /// face's word for such a change is refused.
+    #[serde(default)]
+    pub theme_labels: bool,
     /// The UDP port this remote hears the player's frames on, one number a
     /// firewall rule can name; 0 lets the system choose one, as before
     /// 0.9.10. A port in use falls back to one the system chooses.
@@ -512,6 +564,7 @@ impl Default for RemoteConfig {
             buttons: ButtonsShown::Look,
             test_releases: false,
             upload_install: false,
+            theme_labels: false,
             frames_port: intake::remote::DEFAULT_REMOTE_FRAMES_PORT,
             play_here: false,
             play_here_gain: DEFAULT_PLAY_HERE_GAIN,
@@ -621,6 +674,7 @@ impl RemoteConfig {
             if player.manager_port == 0 {
                 player.manager_port = default_manager_port();
             }
+            player.theme_kept.tidy();
         }
         if self
             .active
@@ -631,6 +685,19 @@ impl RemoteConfig {
         }
         if self.active.is_none() && self.players.len() == 1 {
             self.active = self.players.keys().next().cloned();
+        }
+    }
+
+    /// Where a player's theme choice changed from `before`, the choice it
+    /// had is kept under its own way. Whoever made the change, the page or
+    /// the face: one rule for both, at the one place a setting is kept.
+    pub fn keep_themes_of(&mut self, before: &RemoteConfig) {
+        for (id, player) in &mut self.players {
+            if let Some(was) = before.players.get(id) {
+                if was.theme != player.theme {
+                    player.theme_kept.keep(&was.theme);
+                }
+            }
         }
     }
 
@@ -793,6 +860,7 @@ mod tests {
                     on_title: true,
                 },
             },
+            theme_kept: Default::default(),
         });
         assert_eq!(id, "kitchen");
         config.gain_db = 3.5;
@@ -866,6 +934,7 @@ mod tests {
                 manager_port: 0,
                 name: String::new(),
                 theme: ThemeChoice::Follow { same_meter: true },
+                theme_kept: Default::default(),
             },
         );
         config.active = Some("gone".into());
@@ -979,6 +1048,65 @@ mod tests {
     }
 
     #[test]
+    fn a_theme_choice_left_behind_is_kept_under_its_own_way() {
+        let own = ThemeChoice::Own {
+            folder: "1280x720_mine".into(),
+            meter: MeterChoice::Single {
+                name: "blue".into(),
+            },
+        };
+        let mut before = RemoteConfig::default();
+        let id = before.put_player(Player {
+            host: "player.local".into(),
+            manager_port: 5582,
+            name: String::new(),
+            theme: own.clone(),
+            theme_kept: Default::default(),
+        });
+        // Nothing kept: the settings file reads and writes as it did.
+        let text = serde_json::to_string(&before).unwrap();
+        assert!(!text.contains("theme_kept"), "{text}");
+        assert!(text.contains("\"theme_labels\":false"));
+        let old: RemoteConfig = serde_json::from_str(
+            r#"{ "players": { "p": { "host": "player.local", "theme": { "mode": "follow" } } } }"#,
+        )
+        .unwrap();
+        assert!(old.players["p"].theme_kept.is_empty() && !old.theme_labels);
+        // The way changes: what it had is kept, whoever changed it.
+        let mut next = before.clone();
+        next.players.get_mut(&id).unwrap().theme = ThemeChoice::Follow { same_meter: false };
+        next.keep_themes_of(&before);
+        assert_eq!(next.players[&id].theme_kept.own, Some(own.clone()));
+        assert_eq!(next.players[&id].theme_kept.follow, None);
+        // And back: the following is kept in its turn, the own one stays.
+        let mut back = next.clone();
+        back.players.get_mut(&id).unwrap().theme = own.clone();
+        back.keep_themes_of(&next);
+        let kept = &back.players[&id].theme_kept;
+        assert_eq!(
+            (kept.follow.clone(), kept.own.clone()),
+            (
+                Some(ThemeChoice::Follow { same_meter: false }),
+                Some(own.clone())
+            )
+        );
+        // A setting that did not change keeps nothing new.
+        let mut same = back.clone();
+        same.keep_themes_of(&back);
+        assert_eq!(same.players[&id].theme_kept, back.players[&id].theme_kept);
+        // It goes through the file and comes back.
+        let read: RemoteConfig =
+            serde_json::from_str(&serde_json::to_string(&back).unwrap()).unwrap();
+        assert_eq!(read.players[&id].theme_kept, back.players[&id].theme_kept);
+        // A file edited by hand: a choice under another way's name is let go.
+        let mut odd = back.clone();
+        odd.players.get_mut(&id).unwrap().theme_kept.local = Some(own);
+        odd.tidy();
+        assert_eq!(odd.players[&id].theme_kept.local, None);
+        assert!(odd.players[&id].theme_kept.own.is_some());
+    }
+
+    #[test]
     fn ids_come_from_names_and_a_known_host_is_replaced() {
         assert_eq!(
             RemoteConfig::id_for("Kitchen (Ground Floor)"),
@@ -991,6 +1119,7 @@ mod tests {
             manager_port: 5582,
             name: String::new(),
             theme: ThemeChoice::Follow { same_meter: true },
+            theme_kept: Default::default(),
         });
         assert_eq!(a, "kitchen-local");
         let b = config.put_player(Player {
@@ -998,6 +1127,7 @@ mod tests {
             manager_port: 5590,
             name: "Kitchen".into(),
             theme: ThemeChoice::Follow { same_meter: true },
+            theme_kept: Default::default(),
         });
         assert_eq!(b, a, "the same host keeps its id");
         assert_eq!(config.players.len(), 1);
@@ -1084,6 +1214,7 @@ mod local_tests {
                     folder: "1280x720_mine".to_string(),
                     meter: MeterChoice::default(),
                 },
+                theme_kept: Default::default(),
             },
         );
         assert!(config.check().is_err(), "no folder set");

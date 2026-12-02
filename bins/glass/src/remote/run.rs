@@ -113,6 +113,9 @@ pub struct RemoteSession {
     /// The face's gallery of themes where this remote keeps a theme of its
     /// own: what is under way for it beside the frame loop.
     gallery: gallery::Run,
+    /// The ways this remote takes its theme, for the gallery's header;
+    /// none where that extra is off.
+    ways: Vec<lead::ThemeMode>,
     /// A design that names more bars than are measured, as last said in
     /// the log: the meter, its number and what is measured.
     bars_said: Option<(String, usize, usize)>,
@@ -345,7 +348,7 @@ impl RemoteSession {
             }
         }
         let own = (!self.follow).then_some(self.theme.as_str());
-        self.gallery.tick(own, meter, source, input);
+        self.gallery.tick(own, meter, &self.ways, source, input);
     }
 
     /// Once a frame: the player's sound here as wanted and served, the
@@ -955,6 +958,7 @@ pub fn remote_main(
                         manager_port: first.manager_port,
                         name: first.name.clone(),
                         theme: ThemeChoice::Follow { same_meter: true },
+                        theme_kept: Default::default(),
                     });
                 }
                 Ok(_) => logline::say!(
@@ -979,6 +983,7 @@ pub fn remote_main(
                 manager_port: run.manager_port,
                 name: beacon.name.clone(),
                 theme: ThemeChoice::Follow { same_meter: true },
+                theme_kept: Default::default(),
             });
         }
     }
@@ -1450,6 +1455,11 @@ pub fn remote_main(
             unread_text,
             play_here: playhere::Run::new(app.config().play_here_device),
             gallery: gallery::Run::new(&app.cache, standing.take()),
+            ways: gallery::ways(
+                &player.theme,
+                config.theme_labels && face.is_some(),
+                config.themes_dir.is_some(),
+            ),
             bars_said: None,
             settings: settings_mark
                 .filter(|_| !follow)

@@ -178,6 +178,7 @@
       <div class="full"><label>This remote shows</label><select id="face-shown"><option value="follow">the Glass interface while glass-evo holds the player's screen</option><option value="always">the Glass interface always</option><option value="off">the theme alone</option></select></div>
       <div class="full"><label>Controls on this remote</label><select id="face-buttons"><option value="look">as the player's look says</option><option value="shown">shown</option><option value="hidden">hidden</option></select></div>
       <div class="full help">The bar of controls and its sheet, drawn by the Glass interface on this remote. As the look says is the player's own choice under Buttons; shown or hidden is this remote's word over it, for a screen that takes a finger while the player's does not, or the other way round.</div>
+      <div class="full"><label class="switch"><input type="checkbox" id="face-modes"><span>Change how this remote takes its theme from the Themes gallery</span></label><div class="help">An extra, off unless turned on. On, the header of the Themes gallery on this remote names the three ways of the Theme panel above, Player, Own and Folder, with the one in force lit, and a touch on another changes to it. What each way had last is kept: the own theme and its meters, the folder's theme. Folder can be chosen once a themes folder is named above. The player is never told of such a change. Off, the gallery shows none of it.</div></div>
       <div class="full help" id="face-help"></div>
     </div>
   </div>
@@ -610,7 +611,7 @@
       ['Spectrum bars', st.bars || ''],
       ['Screen', st.screen && st.screen[0] ? st.screen[0] + 'x' + st.screen[1] : ''],
       ['On the screen', onScreenWords(st)],
-      ['Synced', st.synced || '']].concat(state.face ? [['Glass interface', st.face_shown ? 'shown' : 'not shown'], ['Controls', st.controls || (st.face_shown ? 'not drawn yet' : '')]] : []).concat([
+      ['Synced', st.synced || '']].concat(state.face ? [['Glass interface', st.face_shown ? 'shown' : 'not shown'], ['Controls', st.controls || (st.face_shown ? 'not drawn yet' : '')], ['Theme from the gallery', state.config && state.config.theme_labels ? 'its ways offered: Player, Own, Folder' : 'its ways not offered']] : []).concat([
       ['Play here', st.play_here ? st.play_here.state + (st.play_here.shape ? ' · ' + st.play_here.shape : '') + (st.play_here.output ? ' · ' + st.play_here.output : '') + (st.play_here.on ? ' · volume ' + st.play_here.gain : '') : ''],
       ['Language of the dates', st.language ? st.language + (state.config && state.config.language ? ' · this remote\'s own' : ' · the player\'s') : ''],
       ['The movie', st.movie || ''],
@@ -775,6 +776,7 @@
     $('test-releases').checked = !!c.test_releases;
     $('upload-install').checked = !!c.upload_install;
     $('upload-box').classList.toggle('hidden', !c.upload_install);
+    $('face-modes').checked = !!c.theme_labels;
     renderNames();
   }
   function gather() {
@@ -802,6 +804,7 @@
     c.buttons = $('face-buttons').value || 'look';
     c.test_releases = $('test-releases').checked;
     c.upload_install = $('upload-install').checked;
+    c.theme_labels = $('face-modes').checked;
     return c;
   }
   // One margin for every edge, or each edge its own: the switch shows the four fields and hides the one.
@@ -811,7 +814,7 @@
     $('d-margin').disabled = each;
   }
   $('d-margin-each').onchange = function () { marginEachFollows(); setDirty(true); };
-  ['d-mode', 'd-monitor', 'd-x', 'd-y', 'd-fps', 'd-fit', 'd-scale', 'd-place', 'd-backdrop', 'd-margin', 'd-margin-top', 'd-margin-right', 'd-margin-bottom', 'd-margin-left', 'gain', 'decay', 'r-name', 'r-port', 'r-log', 'r-lang', 'ph-device', 'face-shown', 'face-buttons', 'test-releases', 'upload-install'].forEach(function (id) { $(id).onchange = function () { setDirty(true); }; });
+  ['d-mode', 'd-monitor', 'd-x', 'd-y', 'd-fps', 'd-fit', 'd-scale', 'd-place', 'd-backdrop', 'd-margin', 'd-margin-top', 'd-margin-right', 'd-margin-bottom', 'd-margin-left', 'gain', 'decay', 'r-name', 'r-port', 'r-log', 'r-lang', 'ph-device', 'face-shown', 'face-buttons', 'face-modes', 'test-releases', 'upload-install'].forEach(function (id) { $(id).onchange = function () { setDirty(true); }; });
   // A share of the theme's size below 100 shows it smaller, never fitted: Fit goes off and stays off while the share stands.
   function fitFollowsScale() {
     var s = parseInt($('d-scale').value, 10);

@@ -10,6 +10,14 @@
 //! themes or one theme's variants, `theme` picks a theme or one variant of
 //! it, or steps to the theme after or before. What a remote does with each
 //! is the table in `deed`.
+//!
+//! One word is a remote's alone: `theme` with a `mode` names the way this
+//! remote takes its theme, the player's, an own one, a folder's. It is an
+//! extra, off unless the remote's settings turn it on (`theme_labels`): on,
+//! every answer the gallery sees carries the three ways for its header, the
+//! one in force marked; off, it carries none and the word is refused. A
+//! change of the way is this remote's own setting, as from its page, and
+//! never told to the player.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -20,7 +28,7 @@ use std::time::Duration;
 use intake::TapSource;
 use serde_json::Value;
 
-use super::config::{self, LocalTheme, MeterChoice, ThemeChoice};
+use super::config::{self, Kept, LocalTheme, MeterChoice, ThemeChoice};
 use super::RemoteApp;
 
 /// Whose themes a word of the face's concerns on this remote.
@@ -55,6 +63,8 @@ pub enum Word {
     },
     /// The arrows on the themes: the one after (1) or before (-1).
     Step(i32),
+    /// The way this remote takes its theme: whose themes it is to show.
+    Way(Whose),
 }
 
 /// The word in a command of the face's, read as the player's plugin reads
@@ -85,6 +95,12 @@ pub fn word(command: &intake::Command) -> Option<Word> {
                 _ => None,
             },
             Value::Object(v) => {
+                match text(v, "mode").as_str() {
+                    "follow" => return Some(Word::Way(Whose::Player)),
+                    "own" => return Some(Word::Way(Whose::Own)),
+                    "local" => return Some(Word::Way(Whose::Folder)),
+                    _ => {}
+                }
                 let folder = text(v, "folder");
                 if folder.is_empty() {
                     return None;
@@ -112,17 +128,25 @@ pub enum Deed {
     Step(i32),
     /// Taken here, and nothing changes: the pick is what stands.
     Nothing,
+    /// This remote is to take its theme another way: the choice that way
+    /// had last is found, or a first one, and set here.
+    Way(Whose),
 }
 
 /// The table: the remote's theme setting down, the face's word across.
 ///
-/// | | ask | pick | step |
-/// |---|---|---|---|
-/// | follows the player | the player's | the player's | the player's |
-/// | an own theme of the player's | the player's list, marked here | set here | stepped here |
-/// | a theme from a folder here | answered here | set here | stepped here |
+/// | | ask | pick | step | way |
+/// |---|---|---|---|---|
+/// | follows the player | the player's | the player's | the player's | changed here |
+/// | an own theme of the player's | the player's list, marked here | set here | stepped here | changed here |
+/// | a theme from a folder here | answered here | set here | stepped here | changed here |
+///
+/// The way is this remote's in every row, the first as well: the player
+/// has no such word and is never sent it. The way in force changes nothing.
 pub fn deed(choice: &ThemeChoice, word: &Word) -> Deed {
     match (whose(choice), word) {
+        (now, Word::Way(to)) if now == *to => Deed::Nothing,
+        (_, Word::Way(to)) => Deed::Way(*to),
         (Whose::Player, _) | (Whose::Own, Word::Ask { .. }) => Deed::Player,
         (Whose::Folder, Word::Ask { folder, serial }) => Deed::AnswerFolder {
             folder: folder.clone(),
@@ -220,6 +244,85 @@ pub fn marked(themes: &lead::Themes, own: &str, meter: &str) -> Option<lead::The
     Some(next)
 }
 
+/// The three ways for the gallery's header on this remote, the one in
+/// force marked, or none where the labels are off. The folder's way can be
+/// chosen only where the settings name a folder.
+pub fn ways(choice: &ThemeChoice, shown: bool, folder_named: bool) -> Vec<lead::ThemeMode> {
+    if !shown {
+        return Vec::new();
+    }
+    let now = whose(choice);
+    [
+        (Whose::Player, "follow", "Player", true),
+        (Whose::Own, "own", "Own", true),
+        (Whose::Folder, "local", "Folder", folder_named),
+    ]
+    .into_iter()
+    .map(|(way, id, title, open)| lead::ThemeMode {
+        id: id.to_string(),
+        title: title.to_string(),
+        on: way == now,
+        open: open || way == now,
+    })
+    .collect()
+}
+
+/// An answer as the face on this remote is to see it: this remote's own
+/// theme and meter as the ones on show where it keeps one (`own`), and the
+/// ways for the header; none where it is so already.
+pub fn dressed(
+    themes: &lead::Themes,
+    own: Option<&str>,
+    meter: &str,
+    ways: &[lead::ThemeMode],
+) -> Option<lead::Themes> {
+    let marks = own.and_then(|own| marked(themes, own, meter));
+    if marks.as_ref().unwrap_or(themes).modes == ways {
+        return marks;
+    }
+    let mut next = marks.unwrap_or_else(|| themes.clone());
+    next.modes = ways.to_vec();
+    Some(next)
+}
+
+/// The setting a change of the way makes. The player's: as it was last
+/// followed, the same meter shown unless that was turned off. An own theme
+/// or a folder's: the one kept from the last time where the list still has
+/// it, else `first` where the list has that (the theme the player shows,
+/// for an own one), else the list's first. None where the list is empty.
+pub fn chosen(
+    to: Whose,
+    kept: &Kept,
+    folders: &[String],
+    first: Option<&str>,
+) -> Option<ThemeChoice> {
+    let has = |folder: &str| folders.iter().any(|f| f == folder);
+    match to {
+        Whose::Player => Some(
+            kept.follow
+                .clone()
+                .unwrap_or(ThemeChoice::Follow { same_meter: true }),
+        ),
+        Whose::Own => match &kept.own {
+            Some(ThemeChoice::Own { folder, .. }) if has(folder) => kept.own.clone(),
+            _ => first
+                .filter(|f| has(f))
+                .or(folders.first().map(String::as_str))
+                .map(|folder| ThemeChoice::Own {
+                    folder: folder.to_string(),
+                    meter: MeterChoice::default(),
+                }),
+        },
+        Whose::Folder => match &kept.local {
+            Some(ThemeChoice::Local { folder, .. }) if has(folder) => kept.local.clone(),
+            _ => folders.first().map(|folder| ThemeChoice::Local {
+                folder: folder.clone(),
+                meter: MeterChoice::default(),
+            }),
+        },
+    }
+}
+
 /// A theme's word on a tile, as the player's plugin words it: the folder
 /// without the size at its front, underscores as spaces.
 pub fn theme_word(folder: &str) -> String {
@@ -298,6 +401,7 @@ pub fn folder_answer(
         folder: folder.to_string(),
         items,
         serial,
+        modes: Vec::new(),
     }
 }
 
@@ -305,6 +409,11 @@ pub fn folder_answer(
 /// order, from its Manager: the list an own theme is stepped through, as
 /// the remote's page offers it.
 fn player_folders(manager: &str) -> Result<Vec<String>, String> {
+    player_list(manager).map(|(folders, _)| folders)
+}
+
+/// The same list with the theme the player shows, as its Manager names it.
+fn player_list(manager: &str) -> Result<(Vec<String>, String), String> {
     let agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(8)))
         .build()
@@ -315,7 +424,12 @@ fn player_folders(manager: &str) -> Result<Vec<String>, String> {
         .map_err(|e| e.to_string())
         .and_then(|mut r| r.body_mut().read_to_string().map_err(|e| e.to_string()))
         .and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()))?;
-    Ok(folders_in(&value))
+    let active = value
+        .get("active")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    Ok((folders_in(&value), active))
 }
 
 /// The theme folders in the Manager's answer, those without a meter left out.
@@ -392,7 +506,7 @@ struct Asked {
 pub struct Run {
     reading: Option<mpsc::Receiver<Read>>,
     asked: Option<Asked>,
-    /// A step is finding its list: one at a time.
+    /// A step or a change of the way is finding its list: one at a time.
     stepping: Arc<AtomicBool>,
     previews: Previews,
     /// The gallery's last ask, by its folder and serial: what stands open
@@ -480,6 +594,20 @@ impl Run {
                 set(app, &id, next);
                 true
             }
+            Deed::Way(to) => {
+                if config.theme_labels {
+                    let kept = player.theme_kept.clone();
+                    self.way(app, id, kept, dir, manager.to_string(), to);
+                } else {
+                    // Off, the word is refused: taken here, never the player's.
+                    logline::say!(
+                        Info,
+                        "remotes",
+                        "the face's word on the theme's way is not taken: the labels are off on this remote"
+                    );
+                }
+                true
+            }
             Deed::AnswerFolder { folder, serial } => {
                 self.read(dir, folder, serial);
                 true
@@ -559,8 +687,63 @@ impl Run {
         });
     }
 
+    /// The way changed beside the frame loop: the list the new way's
+    /// themes come from is asked of the player's Manager or read from the
+    /// folder, the choice found in it (`chosen`), and the setting kept.
+    fn way(
+        &mut self,
+        app: &Arc<RemoteApp>,
+        id: String,
+        kept: Kept,
+        dir: String,
+        manager: String,
+        to: Whose,
+    ) {
+        if self.stepping.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let (busy, app) = (self.stepping.clone(), app.clone());
+        std::thread::spawn(move || {
+            let list = match to {
+                Whose::Player => Ok((Vec::new(), String::new())),
+                Whose::Own => player_list(&manager),
+                Whose::Folder if dir.is_empty() => {
+                    Err("no themes folder is named in this remote's settings".to_string())
+                }
+                Whose::Folder => config::local_themes(&dir).map(|list| {
+                    let folders = list
+                        .into_iter()
+                        .filter(|t| !t.meters.is_empty())
+                        .map(|t| t.folder)
+                        .collect();
+                    (folders, String::new())
+                }),
+            };
+            match list {
+                Ok((folders, first)) => {
+                    let first = Some(first.as_str()).filter(|f| !f.is_empty());
+                    match chosen(to, &kept, &folders, first) {
+                        Some(next) => set(&app, &id, next),
+                        None => logline::say!(
+                            Info,
+                            "remotes",
+                            "the face's word on the theme's way: no theme to take that way"
+                        ),
+                    }
+                }
+                Err(e) => logline::say!(
+                    Warn,
+                    "remotes",
+                    "the face's word on the theme's way: the list could not be had: {e}"
+                ),
+            }
+            busy.store(false, Ordering::Release);
+        });
+    }
+
     /// Once a frame on a remote that keeps a theme of its own (`own`, its
-    /// folder; none where it follows the player, and nothing is done): a
+    /// folder; none where it follows the player) or names the ways in the
+    /// gallery's header (`ways`; nothing is done with neither): a
     /// folder read is answered, an answer from the folder is given again
     /// as its pictures land, and in the answer the face is about to see
     /// the theme and the meter on show are this remote's.
@@ -576,12 +759,13 @@ impl Run {
         &mut self,
         own: Option<&str>,
         meter: &str,
+        ways: &[lead::ThemeMode],
         source: &mut TapSource,
         input: &mut lead::Input,
     ) {
-        let Some(own) = own else {
+        if own.is_none() && ways.is_empty() {
             return;
-        };
+        }
         let read = match self.reading.as_ref().map(mpsc::Receiver::try_recv) {
             Some(Ok(read)) => Some(read),
             Some(Err(mpsc::TryRecvError::Empty)) | None => None,
@@ -610,11 +794,11 @@ impl Run {
             }
         }
         let seen = match newest {
-            Some(newest) => Some(marked(&newest, own, meter).unwrap_or(newest)),
+            Some(newest) => Some(dressed(&newest, own, meter, ways).unwrap_or(newest)),
             None => input
                 .themes
                 .as_ref()
-                .and_then(|held| marked(held, own, meter)),
+                .and_then(|held| dressed(held, own, meter, ways)),
         };
         if let Some(seen) = seen {
             source.answer_themes(seen.clone());
@@ -1419,6 +1603,7 @@ mod tests {
             folder: String::new(),
             serial: 4,
             items: vec![item("a", "", true), item("b", "", false)],
+            modes: Vec::new(),
         };
         let mine = marked(&themes, "b", "m").expect("the marks move");
         assert_eq!(
@@ -1437,6 +1622,7 @@ mod tests {
             folder: "b".into(),
             serial: 5,
             items: vec![item("b", "m", false), item("b", "n", true)],
+            modes: Vec::new(),
         };
         let mine = marked(&variants, "b", "m").expect("the marks move");
         assert_eq!(
@@ -1450,6 +1636,7 @@ mod tests {
             folder: "a".into(),
             serial: 6,
             items: vec![item("a", "m", true)],
+            modes: Vec::new(),
         };
         assert!(!marked(&others, "b", "m").unwrap().items[0].on_show);
     }
@@ -1599,6 +1786,282 @@ mod tests {
     }
 
     #[test]
+    fn the_way_is_this_remotes_word_in_every_row_and_never_the_players() {
+        let way = |mode: &str| word(&command("theme", serde_json::json!({ "mode": mode })));
+        assert_eq!(way("follow"), Some(Word::Way(Whose::Player)));
+        assert_eq!(way("own"), Some(Word::Way(Whose::Own)));
+        assert_eq!(way("local"), Some(Word::Way(Whose::Folder)));
+        assert_eq!(way("else"), None, "a way nobody knows is no word");
+        assert_eq!(
+            word(&command(
+                "theme",
+                serde_json::json!({ "mode": "else", "folder": "1280x720_a" })
+            )),
+            Some(Word::Pick {
+                folder: "1280x720_a".into(),
+                meter: None
+            }),
+            "a pick stays a pick"
+        );
+        // Every row of the table takes it here: a remote that follows too,
+        // whose every other word is the player's.
+        for choice in [
+            follow(),
+            own("1280x720_a", random(60, false)),
+            local("1280x720_b", random(60, false)),
+        ] {
+            for to in [Whose::Player, Whose::Own, Whose::Folder] {
+                let expected = if to == whose(&choice) {
+                    Deed::Nothing
+                } else {
+                    Deed::Way(to)
+                };
+                assert_eq!(deed(&choice, &Word::Way(to)), expected, "{choice:?} {to:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_ways_are_named_for_the_header_only_where_the_labels_are_on() {
+        assert!(
+            ways(&follow(), false, true).is_empty(),
+            "off: nothing of it is shown"
+        );
+        let shown =
+            |choice: &ThemeChoice, folder_named: bool| -> Vec<(String, String, bool, bool)> {
+                ways(choice, true, folder_named)
+                    .into_iter()
+                    .map(|w| (w.id, w.title, w.on, w.open))
+                    .collect()
+            };
+        let row = |id: &str, title: &str, on: bool, open: bool| {
+            (id.to_string(), title.to_string(), on, open)
+        };
+        assert_eq!(
+            shown(&follow(), true),
+            [
+                row("follow", "Player", true, true),
+                row("own", "Own", false, true),
+                row("local", "Folder", false, true)
+            ]
+        );
+        // No folder named in the settings: that way cannot be chosen.
+        assert_eq!(
+            shown(&own("1280x720_a", random(60, false)), false),
+            [
+                row("follow", "Player", false, true),
+                row("own", "Own", true, true),
+                row("local", "Folder", false, false)
+            ]
+        );
+        assert_eq!(
+            shown(&local("1280x720_b", random(60, false)), true)[2],
+            row("local", "Folder", true, true)
+        );
+    }
+
+    #[test]
+    fn an_answer_is_dressed_with_the_ways_and_this_remotes_marks_once() {
+        let theirs = lead::Themes {
+            title: "Themes".into(),
+            folder: String::new(),
+            serial: 4,
+            items: vec![
+                lead::ThemeItem {
+                    folder: "1280x720_a".into(),
+                    on_show: true,
+                    ..Default::default()
+                },
+                lead::ThemeItem {
+                    folder: "1280x720_b".into(),
+                    ..Default::default()
+                },
+            ],
+            modes: Vec::new(),
+        };
+        let on_show =
+            |t: &lead::Themes| -> Vec<bool> { t.items.iter().map(|i| i.on_show).collect() };
+        // A remote that follows: the player's marks stand, the ways are added.
+        let header = ways(&follow(), true, true);
+        let seen = dressed(&theirs, None, "", &header).expect("the ways are new");
+        assert_eq!(
+            (on_show(&seen), seen.modes.len(), seen.serial),
+            (vec![true, false], 3, 4)
+        );
+        assert_eq!(dressed(&seen, None, "", &header), None, "dressed once");
+        // A remote with a theme of its own: its marks and the ways together.
+        let header = ways(&own("1280x720_b", random(60, false)), true, false);
+        let seen = dressed(&theirs, Some("1280x720_b"), "", &header).expect("marks and ways");
+        assert_eq!(on_show(&seen), [false, true]);
+        assert!(seen.modes[1].on && !seen.modes[2].open);
+        assert_eq!(dressed(&seen, Some("1280x720_b"), "", &header), None);
+        // The labels off: an answer is marked as before and carries no way.
+        let seen = dressed(&theirs, Some("1280x720_b"), "", &[]).expect("marks alone");
+        assert!(seen.modes.is_empty());
+        assert_eq!(
+            dressed(&theirs, None, "", &[]),
+            None,
+            "nothing to add, nothing changed"
+        );
+    }
+
+    #[test]
+    fn a_change_of_the_way_finds_what_that_way_had_last_or_a_first_theme() {
+        let list =
+            |names: &[&str]| -> Vec<String> { names.iter().map(|n| n.to_string()).collect() };
+        let mut kept = Kept::default();
+        // The player's: as last followed, the same meter shown unless that was off.
+        assert_eq!(chosen(Whose::Player, &kept, &[], None), Some(follow()));
+        kept.keep(&ThemeChoice::Follow { same_meter: false });
+        assert_eq!(
+            chosen(Whose::Player, &kept, &[], None),
+            Some(ThemeChoice::Follow { same_meter: false })
+        );
+        // An own theme, none kept: the one the player shows, as the screen stands.
+        let theirs = list(&["1280x720_a", "1280x720_b", "1280x720_c"]);
+        assert_eq!(
+            chosen(Whose::Own, &kept, &theirs, Some("1280x720_b")),
+            Some(own("1280x720_b", MeterChoice::default()))
+        );
+        assert_eq!(
+            chosen(Whose::Own, &kept, &theirs, Some("gone")),
+            Some(own("1280x720_a", MeterChoice::default())),
+            "the list's first where the player's own is not in it"
+        );
+        // One kept: that one, with its meters, while the player still has it.
+        let mine = own(
+            "1280x720_c",
+            MeterChoice::Single {
+                name: "blue".into(),
+            },
+        );
+        kept.keep(&mine);
+        assert_eq!(
+            chosen(Whose::Own, &kept, &theirs, Some("1280x720_b")),
+            Some(mine)
+        );
+        assert_eq!(
+            chosen(
+                Whose::Own,
+                &kept,
+                &list(&["1280x720_a"]),
+                Some("1280x720_a")
+            ),
+            Some(own("1280x720_a", MeterChoice::default())),
+            "a kept theme the player no longer has is not gone back to"
+        );
+        // A folder's: the kept one where the folder still holds it, else its first.
+        let here = list(&["1280x400_wide", "1280x720_mine"]);
+        assert_eq!(
+            chosen(Whose::Folder, &kept, &here, None),
+            Some(local("1280x400_wide", MeterChoice::default()))
+        );
+        let last = local("1280x720_mine", random(90, true));
+        kept.keep(&last);
+        assert_eq!(chosen(Whose::Folder, &kept, &here, None), Some(last));
+        // Nothing to take that way: nothing is set.
+        assert_eq!(chosen(Whose::Folder, &kept, &[], None), None);
+        assert_eq!(
+            chosen(Whose::Own, &Kept::default(), &[], Some("1280x720_a")),
+            None
+        );
+    }
+
+    #[test]
+    fn a_remote_that_follows_names_its_ways_on_the_players_answer() {
+        use intake::Source as _;
+        let base = std::env::temp_dir().join(format!("glass-gallery-ways-{}", std::process::id()));
+        let mut run = Run::new(&base.join("cache"), None);
+        // The player's answer comes; the header's ways are put on it once.
+        let mut source = TapSource::new(8, 1.0).without_player();
+        source.answer_themes(lead::Themes {
+            title: "Themes".into(),
+            folder: String::new(),
+            serial: 9,
+            items: vec![lead::ThemeItem {
+                folder: "1280x720_a".into(),
+                on_show: true,
+                ..Default::default()
+            }],
+            modes: Vec::new(),
+        });
+        let header = ways(&follow(), true, false);
+        let mut input = source.poll();
+        run.tick(None, "", &header, &mut source, &mut input);
+        let seen = input.themes.clone().expect("the answer");
+        assert_eq!(seen.modes, header);
+        assert!(seen.items[0].on_show, "the player's own mark stands");
+        let mut input = source.poll();
+        let held = input.themes.clone().unwrap();
+        run.tick(None, "", &header, &mut source, &mut input);
+        assert!(Arc::ptr_eq(&held, input.themes.as_ref().unwrap()), "once");
+        // With no ways and no theme of its own, a remote leaves the answer alone.
+        let mut plain = Run::new(&base.join("cache"), None);
+        let mut source = TapSource::new(8, 1.0).without_player();
+        source.answer_themes(lead::Themes::default());
+        let mut input = source.poll();
+        let before = input.themes.clone().unwrap();
+        plain.tick(None, "", &[], &mut source, &mut input);
+        assert!(Arc::ptr_eq(&before, input.themes.as_ref().unwrap()));
+    }
+
+    #[test]
+    fn the_word_on_the_way_is_refused_while_the_labels_are_off_and_taken_while_on() {
+        let dir = std::env::temp_dir().join(format!("glass-gallery-word-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mine = own(
+            "1280x720_mine",
+            MeterChoice::Single {
+                name: "blue".into(),
+            },
+        );
+        let mut config = config::RemoteConfig::default();
+        config.put_player(config::Player {
+            host: "player.local".into(),
+            manager_port: 5582,
+            name: String::new(),
+            theme: mine.clone(),
+            theme_kept: Default::default(),
+        });
+        let app = RemoteApp::new(dir.join("config.json"), dir.join("cache"), config);
+        let mut run = Run::new(&dir.join("cache"), None);
+        let ask = command("themes", serde_json::json!({ "folder": "", "serial": 5 }));
+        let to_player = command("theme", serde_json::json!({ "mode": "follow" }));
+        let theme_now = |app: &RemoteApp| app.config().player().map(|(_, p)| p.theme.clone());
+        // The gallery asks: on a remote with an own theme that is the player's to answer.
+        assert!(!run.command(&app, "http://127.0.0.1:9", &ask));
+        // Off: the word is taken here, never the player's, and nothing changes.
+        let before = app.generation();
+        assert!(run.command(&app, "http://127.0.0.1:9", &to_player));
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(
+            (theme_now(&app), app.generation()),
+            (Some(mine.clone()), before)
+        );
+        // On: this remote follows the player from now, what it had is kept,
+        // and the gallery's ask stands for the session that begins again.
+        app.update(|c| c.theme_labels = true).unwrap();
+        assert!(run.command(&app, "http://127.0.0.1:9", &to_player));
+        for _ in 0..100 {
+            if theme_now(&app) != Some(mine.clone()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(theme_now(&app), Some(follow()));
+        let config = app.config();
+        assert_eq!(config.player().unwrap().1.theme_kept.own, Some(mine));
+        assert_eq!(run.standing(), Some((String::new(), 5)));
+        // The way in force: taken, and nothing to do.
+        let generation = app.generation();
+        assert!(run.command(&app, "http://127.0.0.1:9", &to_player));
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(app.generation(), generation);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn the_gallerys_ask_stands_for_the_session_that_begins_again_until_a_pick_leaves_it() {
         let dir =
             std::env::temp_dir().join(format!("glass-gallery-standing-{}", std::process::id()));
@@ -1610,6 +2073,7 @@ mod tests {
             manager_port: 5582,
             name: String::new(),
             theme: follow(),
+            theme_kept: Default::default(),
         });
         let app = RemoteApp::new(dir.join("config.json"), dir.join("cache"), config);
         // The session before left an ask standing: this one offers it as
@@ -1692,7 +2156,7 @@ mod tests {
         run.previews.landed.fetch_add(1, Ordering::AcqRel);
         let mut input = source.poll();
         assert_eq!(pictures(input.themes.as_ref().unwrap()), [false, false]);
-        run.tick(Some("1280x720_two"), "b", &mut source, &mut input);
+        run.tick(Some("1280x720_two"), "b", &[], &mut source, &mut input);
         let seen = input.themes.clone().expect("an answer in this frame");
         assert_eq!(
             (pictures(&seen), on_show(&seen)),
@@ -1708,7 +2172,7 @@ mod tests {
 
         // A frame with nothing new changes nothing.
         let mut input = source.poll();
-        run.tick(Some("1280x720_two"), "b", &mut source, &mut input);
+        run.tick(Some("1280x720_two"), "b", &[], &mut source, &mut input);
         assert!(Arc::ptr_eq(&held, input.themes.as_ref().unwrap()));
 
         // A new ask is answered (a theme's variants, its picture in hand)
@@ -1724,7 +2188,7 @@ mod tests {
         .unwrap();
         run.reading = Some(rx);
         let mut input = source.poll();
-        run.tick(Some("1280x720_one"), "a", &mut source, &mut input);
+        run.tick(Some("1280x720_one"), "a", &[], &mut source, &mut input);
         let seen = input.themes.clone().expect("the new ask's answer");
         assert_eq!(
             (
@@ -1741,7 +2205,7 @@ mod tests {
         // Without a new answer the one held is marked anew as the meter on
         // show changes.
         let mut input = source.poll();
-        run.tick(Some("1280x720_one"), "z", &mut source, &mut input);
+        run.tick(Some("1280x720_one"), "z", &[], &mut source, &mut input);
         assert_eq!(on_show(input.themes.as_ref().unwrap()), [false]);
         let _ = std::fs::remove_dir_all(&base);
     }

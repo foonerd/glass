@@ -839,6 +839,7 @@ impl RemoteApp {
         let mut guard = self.config.lock().unwrap_or_else(|e| e.into_inner());
         let mut next = guard.clone();
         change(&mut next);
+        next.keep_themes_of(&guard);
         // Play here's switch and volume are live state with a route of
         // their own: a configuration applied whole does not move them.
         let (on, gain) = self.play_here();
@@ -1398,6 +1399,7 @@ fn handle(app: &Arc<RemoteApp>, mut request: Request) {
                     manager_port,
                     name: name.clone(),
                     theme: ThemeChoice::Follow { same_meter: true },
+                    theme_kept: Default::default(),
                 });
             });
             match result {
@@ -1634,6 +1636,7 @@ mod tests {
                     manager_port: 5582,
                     name: String::new(),
                     theme: ThemeChoice::Follow { same_meter: true },
+                    theme_kept: Default::default(),
                 },
             );
         });

@@ -123,7 +123,7 @@ pub mod face {
     pub use lead::{is_file, read_to_string};
     pub use lead::{
         sky_of, Browse, BrowseItem, Day, FontFiles, Hour, Input, Metadata, PictureLine, QueueEntry,
-        Sky, TextStyle, ThemeItem, Themes, Weather,
+        Sky, TextStyle, ThemeItem, ThemeMode, Themes, Weather,
     };
 }
 
