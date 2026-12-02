@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 
 /// A font or an icon the manager lists, with its checksum.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -277,6 +278,24 @@ pub fn config_texts(config: &RemoteConfig, home: &Path, choice: &Choice) -> Text
     }
 }
 
+/// What a display takes of the player's settings beside its files, as one
+/// mark: the two configuration files as `config_texts` writes them for this
+/// home and choice, and the face's part (whose the player's screen is, the
+/// look, the picture). Two marks alike: a sync now would hand the display
+/// the settings it started with. For a display with a theme and meters of
+/// its own the player's theme and meter selection are not in the mark, the
+/// choice standing over them.
+pub fn settings_mark(config: &RemoteConfig, home: &Path, choice: &Choice) -> String {
+    let texts = config_texts(config, home, choice);
+    let face = format!("{:?}", config.face);
+    let mut hash = Sha256::new();
+    for part in [texts.meter.as_str(), texts.spectrum.as_str(), face.as_str()] {
+        hash.update((part.len() as u64).to_le_bytes());
+        hash.update(part.as_bytes());
+    }
+    format!("{:x}", hash.finalize())
+}
+
 /// The fonts and icons to bring for a configuration: the plugin's fonts,
 /// its icons and the player's, the web fonts, the uploaded fonts, each
 /// under its own folder of the home.
@@ -441,6 +460,73 @@ mod tests {
                 custom: vec![Asset { name: "Mine.ttf".into(), sha256: "c1".into(), bytes: 1 }],
             },
             face: RemoteFace::default(),
+        }
+    }
+
+    #[test]
+    fn the_mark_moves_with_what_a_display_takes_and_not_with_what_its_choice_stands_over() {
+        let home = Path::new("/glass");
+        let own = Choice {
+            theme: Some("1280x720_Mine".into()),
+            meter: Some("blue".into()),
+            interval_s: Some(60),
+            on_title: Some(false),
+            local: None,
+        };
+        let before = config();
+        let mark = settings_mark(&before, home, &own);
+        assert_eq!(mark, settings_mark(&before, home, &own), "the same twice");
+        // The player moves to another theme, another meter, another pace:
+        // a display with a theme of its own takes none of that.
+        let mut moved = before.clone();
+        moved.version = "def".into();
+        moved.theme = "1280x720_Other".into();
+        moved.meter = "needle".into();
+        moved.files.meter = moved
+            .files
+            .meter
+            .replace(
+                "meter.folder = 1280x720_Deck",
+                "meter.folder = 1280x720_Other",
+            )
+            .replace("meter = random", "meter = needle")
+            + "random.meter.interval = 300\nrandom.change.title = True\n";
+        moved.files.spectrum = moved.files.spectrum.replace(
+            "spectrum.folder = 1280x720_Deck",
+            "spectrum.folder = 1280x720_Other",
+        );
+        let mut paced = before.clone();
+        paced.files.meter += "random.meter.interval = 300\nrandom.change.title = True\n";
+        assert_eq!(
+            settings_mark(&moved, home, &own),
+            settings_mark(&paced, home, &own)
+        );
+        // A display that follows the player takes the theme: its mark moves.
+        assert_ne!(
+            settings_mark(&moved, home, &Choice::default()),
+            settings_mark(&paced, home, &Choice::default())
+        );
+        // Who holds the player's screen, the look, a key of the face's, a
+        // setting every display takes: each moves the mark of any display.
+        let mut held = before.clone();
+        held.face.owner = "glass-evo".into();
+        let mut looked = before.clone();
+        looked.face.theme = Some(FaceTheme {
+            name: "Midnight".into(),
+            text: "[colours]\nink = #ffffff\n".into(),
+            files: Vec::new(),
+        });
+        let mut keyed = before.clone();
+        keyed.files.meter += "face.buttons.idle = leave\n";
+        let mut rated = before.clone();
+        rated.files.meter += "frame.rate = 30\n";
+        for (what, other) in [
+            ("the screen's holder", &held),
+            ("the look", &looked),
+            ("a key of the face's", &keyed),
+            ("the frame rate", &rated),
+        ] {
+            assert_ne!(mark, settings_mark(other, home, &own), "{what}");
         }
     }
 

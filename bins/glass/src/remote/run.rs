@@ -2,6 +2,7 @@
 //! theme brought over, a session shown, and around again whenever the
 //! settings, the player or the theme change.
 
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -63,6 +64,25 @@ fn bars_said(wanted: Option<Option<usize>>, measured: usize) -> String {
     }
 }
 
+/// What a session with a theme of its own took of the player's settings,
+/// and how it asks whether they still stand.
+struct PlayerSettings {
+    /// The sync's mark of them (`intake::bring::settings_mark`).
+    mark: String,
+    home: std::path::PathBuf,
+    player: String,
+    choice: Choice,
+    /// Changes of the player's configuration seen, and whether one is
+    /// being asked about: one ask at a time, and none missed.
+    changes: Arc<AtomicU64>,
+    asking: Arc<AtomicBool>,
+}
+
+/// How often, and how far apart, the player is asked for its settings after
+/// its configuration changed: its display may be starting again just then.
+const SETTINGS_TRIES: u32 = 3;
+const SETTINGS_PAUSE: Duration = Duration::from_secs(4);
+
 /// What a session on a remote needs of its player.
 pub struct RemoteSession {
     pub app: Arc<RemoteApp>,
@@ -96,6 +116,10 @@ pub struct RemoteSession {
     /// A design that names more bars than are measured, as last said in
     /// the log: the meter, its number and what is measured.
     bars_said: Option<(String, usize, usize)>,
+    /// On a remote with a theme of its own: what it took of the player's
+    /// settings. None where the player's theme is followed, and where the
+    /// player could not be asked as the session began.
+    settings: Option<PlayerSettings>,
 }
 
 struct ProbeRun {
@@ -214,6 +238,67 @@ impl RemoteSession {
             .with_hops(Box::new(hops))
             .with_channel(channel)
             .with_skin(skin))
+    }
+
+    /// The player's configuration changed under a remote with a theme of
+    /// its own. It keeps that theme whatever the player shows; what else
+    /// the player hands a display (who holds the player's screen, the look,
+    /// the settings every display takes) it takes as a remote that follows
+    /// does. The player is asked off the frame loop, and the session starts
+    /// again only where what it would be handed now is not what it started
+    /// with: a change of the player's theme or meter starts nothing.
+    pub fn player_changed(&mut self, version: String) {
+        self.config_version = version;
+        let Some(settings) = &self.settings else {
+            return;
+        };
+        settings.changes.fetch_add(1, Ordering::AcqRel);
+        if settings.asking.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let (changes, asking) = (settings.changes.clone(), settings.asking.clone());
+        let (mark, home, player, choice) = (
+            settings.mark.clone(),
+            settings.home.clone(),
+            settings.player.clone(),
+            settings.choice.clone(),
+        );
+        let (app, manager) = (self.app.clone(), self.beacon.manager_url());
+        std::thread::spawn(move || loop {
+            let at = changes.load(Ordering::Acquire);
+            let sync = Sync::new(&home, &manager, &player);
+            let mut now = sync.mark_now(&choice);
+            for _ in 1..SETTINGS_TRIES {
+                if now.is_ok() {
+                    break;
+                }
+                std::thread::sleep(SETTINGS_PAUSE);
+                now = sync.mark_now(&choice);
+            }
+            match now {
+                Ok(now) if now != mark => {
+                    logline::say!(
+                        Info,
+                        "remotes",
+                        "the player's settings changed in what this remote takes of them (who holds the player's screen, the look, a display's settings): starting again"
+                    );
+                    app.nudge();
+                    return;
+                }
+                Ok(_) => {}
+                Err(e) => logline::say!(
+                    Warn,
+                    "remotes",
+                    "the player's configuration changed and its settings could not be asked for: {e}"
+                ),
+            }
+            // A change seen while this one was asked about is asked about
+            // in its turn.
+            asking.store(false, Ordering::Release);
+            if changes.load(Ordering::Acquire) == at || asking.swap(true, Ordering::AcqRel) {
+                return;
+            }
+        });
     }
 
     /// Whether the settings changed since this session began.
@@ -1216,9 +1301,11 @@ pub fn remote_main(
         let player_http = format!("http://{}:{}", beacon.address(), beacon.player_port);
         let mut sync = Sync::new(&home, &beacon.manager_url(), &player_http);
         let mut config_version = String::new();
+        let mut settings_mark = None;
         let theme = match sync.run_with(&choice) {
             Ok(synced) => {
                 config_version = synced.version.clone();
+                settings_mark = Some(synced.mark.clone());
                 logline::say!(
                     Info,
                     "remotes",
@@ -1364,6 +1451,16 @@ pub fn remote_main(
             play_here: playhere::Run::new(app.config().play_here_device),
             gallery: gallery::Run::new(&app.cache, standing.take()),
             bars_said: None,
+            settings: settings_mark
+                .filter(|_| !follow)
+                .map(|mark| PlayerSettings {
+                    mark,
+                    home: home.clone(),
+                    player: player_http.clone(),
+                    choice: choice.clone(),
+                    changes: Arc::new(AtomicU64::new(0)),
+                    asking: Arc::new(AtomicBool::new(false)),
+                }),
         };
         if let ThemeChoice::Own { meter, .. } | ThemeChoice::Local { meter, .. } = &player.theme {
             logline::say!(

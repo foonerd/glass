@@ -1486,6 +1486,11 @@ fn session(
                     }
                     reload = Some("the player's configuration changed");
                     leave = Some("the player's configuration changed");
+                } else if !remote.follow && other_version {
+                    // A theme of its own is kept; the player's other
+                    // settings are asked for, and the session starts again
+                    // where they changed.
+                    remote.player_changed(version);
                 }
             }
             if leave.is_none() && remote.settings_changed() {

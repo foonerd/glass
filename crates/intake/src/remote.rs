@@ -452,6 +452,9 @@ pub struct Synced {
     pub failed: Vec<(String, String)>,
     /// Every file the player offered, as a path under the home.
     pub offered: Vec<String>,
+    /// What the display takes of the player's settings beside the files,
+    /// as one mark (`bring::settings_mark`).
+    pub mark: String,
 }
 
 /// What was fetched before, by path under the home, with its checksum.
@@ -667,6 +670,7 @@ impl Sync {
             serde_json::from_str(&self.get_text(&format!("{}/api/remote/config", self.manager))?)
                 .map_err(|e| format!("remote config: {e}"))?;
         let texts = config_texts(&config, &self.home, choice);
+        let mark = crate::bring::settings_mark(&config, &self.home, choice);
         let theme_wanted = texts.theme.clone();
         std::fs::write(self.home.join("config/meter.txt"), &texts.meter)
             .map_err(|e| format!("meter.txt: {e}"))?;
@@ -748,7 +752,17 @@ impl Sync {
             face_owner: self.ledger.face_owner.clone(),
             failed: std::mem::take(&mut self.failed),
             offered,
+            mark,
         })
+    }
+
+    /// The mark of the player's settings as they stand now, for a display
+    /// that runs: the player is asked, nothing is written or brought.
+    pub fn mark_now(&self, choice: &Choice) -> Result<String, String> {
+        let config: RemoteConfig =
+            serde_json::from_str(&self.get_text(&format!("{}/api/remote/config", self.manager))?)
+                .map_err(|e| format!("remote config: {e}"))?;
+        Ok(crate::bring::settings_mark(&config, &self.home, choice))
     }
 }
 
