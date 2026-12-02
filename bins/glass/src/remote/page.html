@@ -451,6 +451,17 @@
     names.filter(Boolean).sort(function (a, c) { return c.length - a.length; }).forEach(function (n) { out = out.split(n).join('(host hidden)'); });
     return out;
   }
+  // Whether the Glass interface is shown on this remote, and why: its own
+  // choice in the panel The Glass interface against who holds the player's
+  // screen. Not shown, the row says what would show it.
+  function interfaceWords(st) {
+    var choice = (state.config && state.config.face) || 'follow';
+    if (st.face_shown) return 'shown: ' + (choice === 'always' ? 'this remote shows it always' : 'glass-evo holds the player\'s screen, which this remote follows');
+    if (choice === 'off') return 'not shown: this remote is set to the theme alone, in The Glass interface below';
+    if (choice === 'always') return 'not shown yet';
+    var holder = st.face_owner === 'glass-evo' ? 'glass-evo holds it' : st.face_owner ? 'the ' + st.face_owner + ' holds it' : 'the player has not said who holds it';
+    return 'not shown: this remote follows the player\'s screen, and ' + holder + '. "The Glass interface always", in The Glass interface below, shows it whatever the player\'s screen does';
+  }
   // Whether version a is later than version b, by their numbers.
   function laterVersion(a, b) {
     var x = String(a || '').split('.'), y = String(b || '').split('.');
@@ -620,10 +631,10 @@
       ['Channel', st.connected ? 'connected' : 'not connected'],
       ['Frames', (st.rate ? 'drawn at ' + st.rate + ' a second · ' : '') + (st.frames_per_s ? 'received ' + st.frames_per_s.toFixed(0) + ' a second' : 'none') + (st.refused ? ' (' + st.refused + ' refused)' : '')],
       ['Theme', st.theme ? st.theme + (st.meter ? ' · ' + st.meter : '') : ''],
-      ['Spectrum bars', st.bars || ''],
+      ['Spectrum bars', st.bars || 'none measured yet'],
       ['Screen', st.screen && st.screen[0] ? st.screen[0] + 'x' + st.screen[1] : ''],
       ['On the screen', onScreenWords(st)],
-      ['Synced', st.synced || '']].concat(state.face ? [['Glass interface', st.face_shown ? 'shown' : 'not shown'], ['Controls', st.controls || (st.face_shown ? 'not drawn yet' : '')], ['Theme from the gallery', state.config && state.config.theme_labels ? 'its ways offered: Player, Own, Folder' : 'its ways not offered']] : []).concat([
+      ['Synced', st.synced || '']].concat(state.face ? [['Glass interface', interfaceWords(st)], ['Controls', st.controls || (st.face_shown ? 'not drawn yet' : 'none: the Glass interface is not shown')], ['Theme from the gallery', state.config && state.config.theme_labels ? 'its ways offered: Player, Own, Folder' : 'its ways not offered']] : []).concat([
       ['Play here', st.play_here ? st.play_here.state + (st.play_here.shape ? ' · ' + st.play_here.shape : '') + (st.play_here.output ? ' · ' + st.play_here.output : '') + (st.play_here.on ? ' · volume ' + st.play_here.gain : '') : ''],
       ['Language of the dates', st.language ? st.language + (state.config && state.config.language ? ' · this remote\'s own' : ' · the player\'s') : ''],
       ['The movie', st.movie || ''],
