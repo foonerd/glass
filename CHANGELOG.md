@@ -2,6 +2,16 @@
 
 All notable changes to Glass are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.64] - 2026-12-02
+
+### Fixed
+
+- **A remote ahead of the release offered says so.** A remote that runs a test release newer than the latest release, with test releases off on it, read "That is the release offered" in its Version panel, as if it ran that one. It now reads "This remote is ahead of the release offered", with that release's number. No older release was offered to take, and none is.
+
+### Diagnostics
+
+The remote's report says it too, on its Version line: the release offered, and that this remote is ahead of it. Find a problem, the sheet and Troubleshooting are as they were.
+
 ## [0.11.63] - 2026-12-02
 
 ### Fixed
