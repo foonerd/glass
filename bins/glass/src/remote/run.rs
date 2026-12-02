@@ -234,6 +234,11 @@ impl RemoteSession {
         self.play_here.command(&self.app, command)
     }
 
+    /// The gallery's ask as this session leaves it, for the one that begins.
+    pub fn gallery_standing(&self) -> Option<(String, u32)> {
+        self.gallery.standing()
+    }
+
     /// A command of the face's about themes that is this remote's own to
     /// act on, since it keeps a theme of its own: its setting changes, as
     /// from its page, and the player is never told. False on a remote that
@@ -246,6 +251,14 @@ impl RemoteSession {
     /// Once a frame: the answer the face's gallery sees is this remote's
     /// where it keeps a theme of its own, with `meter` the one on show.
     pub fn themes_tick(&mut self, source: &mut TapSource, input: &mut lead::Input, meter: &str) {
+        // The ask the session before left standing: taken here where the
+        // themes are this remote's folder's, else sent to the player once
+        // it can be reached.
+        if let Some(command) = self.gallery.again() {
+            if self.theme_command(&command) || source.command(&command) {
+                self.gallery.asked_again();
+            }
+        }
         let own = (!self.follow).then_some(self.theme.as_str());
         self.gallery.tick(own, meter, source, input);
     }
@@ -980,6 +993,9 @@ pub fn remote_main(
         });
     }
     let mut window: Option<(WindowOptions, Surface)> = None;
+    // The gallery's ask that stood open on the face as a session ended,
+    // for the one that begins.
+    let mut standing: Option<(String, u32)> = None;
     loop {
         // An upgrade is in place: the window goes, and the display starts
         // again as the new binary by becoming it, in this process, whoever
@@ -1346,7 +1362,7 @@ pub fn remote_main(
             probe: None,
             unread_text,
             play_here: playhere::Run::new(app.config().play_here_device),
-            gallery: gallery::Run::new(&app.cache),
+            gallery: gallery::Run::new(&app.cache, standing.take()),
             bars_said: None,
         };
         if let ThemeChoice::Own { meter, .. } | ThemeChoice::Local { meter, .. } = &player.theme {
@@ -1385,6 +1401,7 @@ pub fn remote_main(
         match session(&run, Some(&mut remote), &mut window, face_here) {
             Outcome::Exit(code) => return code,
             Outcome::Reload(why) => {
+                standing = remote.gallery_standing();
                 logline::say!(Info, "remotes", "around again ({why})");
                 app.set_phase(&format!("starting again: {why}"));
                 continue;

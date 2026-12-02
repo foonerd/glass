@@ -395,16 +395,58 @@ pub struct Run {
     /// A step is finding its list: one at a time.
     stepping: Arc<AtomicBool>,
     previews: Previews,
+    /// The gallery's last ask, by its folder and serial: what stands open
+    /// on the face, which lives through every session of a remote and asks
+    /// once. A pick leaves the gallery and lets the ask go. The face does
+    /// not say when the gallery is left by its way out: an ask handed on
+    /// for a gallery already left is answered and not looked at.
+    last_ask: Option<(String, u32)>,
+    /// An ask the session before left standing, to be answered by this
+    /// one, and since when it is tried.
+    again: Option<((String, u32), std::time::Instant)>,
 }
 
+/// How long a session tries to answer the ask the one before left
+/// standing: the player has to be reached first.
+const AGAIN_WITHIN: Duration = Duration::from_secs(20);
+
 impl Run {
-    pub fn new(cache: &Path) -> Self {
+    pub fn new(cache: &Path, again: Option<(String, u32)>) -> Self {
         Run {
             reading: None,
             asked: None,
             stepping: Arc::new(AtomicBool::new(false)),
             previews: Previews::new(cache),
+            last_ask: again.clone(),
+            again: again.map(|ask| (ask, std::time::Instant::now())),
         }
+    }
+
+    /// The ask left standing by the session before, as the face's command
+    /// was, while it is still to be answered; let go after a while.
+    pub fn again(&mut self) -> Option<intake::Command> {
+        let ((folder, serial), since) = self.again.as_ref()?;
+        if since.elapsed() > AGAIN_WITHIN {
+            self.again = None;
+            return None;
+        }
+        Some(intake::Command::with(
+            "themes",
+            serde_json::json!({ "folder": folder, "serial": serial }),
+        ))
+    }
+
+    /// The standing ask was taken here or sent to the player.
+    pub fn asked_again(&mut self) {
+        self.again = None;
+    }
+
+    /// The gallery's ask as this session leaves it, for the one that
+    /// begins: whatever began it again (a theme picked, the way changed,
+    /// the player's own settings), the gallery that stands open on the face
+    /// is answered anew and not left asking.
+    pub fn standing(&self) -> Option<(String, u32)> {
+        self.last_ask.clone()
     }
 
     /// A command of the face's that is this remote's own word about
@@ -425,6 +467,12 @@ impl Run {
         };
         let (id, choice) = (id.to_string(), player.theme.clone());
         let dir = config.themes_dir.clone().unwrap_or_default();
+        match &word {
+            Word::Ask { folder, serial } => self.last_ask = Some((folder.clone(), *serial)),
+            // A pick is the gallery's last word: the face leaves it.
+            Word::Pick { .. } => self.last_ask = None,
+            _ => {}
+        }
         match deed(&choice, &word) {
             Deed::Player => false,
             Deed::Nothing => true,
@@ -1551,6 +1599,59 @@ mod tests {
     }
 
     #[test]
+    fn the_gallerys_ask_stands_for_the_session_that_begins_again_until_a_pick_leaves_it() {
+        let dir =
+            std::env::temp_dir().join(format!("glass-gallery-standing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut config = config::RemoteConfig::default();
+        config.put_player(config::Player {
+            host: "player.local".into(),
+            manager_port: 5582,
+            name: String::new(),
+            theme: follow(),
+        });
+        let app = RemoteApp::new(dir.join("config.json"), dir.join("cache"), config);
+        // The session before left an ask standing: this one offers it as
+        // the face's command was, until it is taken or sent.
+        let mut run = Run::new(&dir.join("cache"), Some((String::new(), 9)));
+        let again = run.again().expect("the standing ask");
+        assert_eq!(again.name, "themes");
+        assert_eq!(
+            again.value,
+            Some(serde_json::json!({ "folder": "", "serial": 9 }))
+        );
+        assert!(run.again().is_some(), "offered until it is answered");
+        run.asked_again();
+        assert!(run.again().is_none());
+        assert_eq!(
+            run.standing(),
+            Some((String::new(), 9)),
+            "and handed on in its turn: the face asked once, sessions ago"
+        );
+        // The face asks for a theme's variants: that is what stands now.
+        let ask = command(
+            "themes",
+            serde_json::json!({ "folder": "1280x720_a", "serial": 10 }),
+        );
+        assert!(
+            !run.command(&app, "http://127.0.0.1:9", &ask),
+            "the player's to answer"
+        );
+        assert_eq!(run.standing(), Some(("1280x720_a".to_string(), 10)));
+        // A pick is the gallery's last word, whoever takes it (here the
+        // player, whom this remote follows): the face leaves the gallery,
+        // and no ask stands for the session that begins again.
+        let pick = command(
+            "theme",
+            serde_json::json!({ "folder": "1280x720_a", "meter": "blue" }),
+        );
+        assert!(!run.command(&app, "http://127.0.0.1:9", &pick));
+        assert_eq!(run.standing(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn the_newest_answer_is_the_one_the_face_sees() {
         use intake::Source as _;
         let base = std::env::temp_dir().join(format!("glass-gallery-tick-{}", std::process::id()));
@@ -1561,7 +1662,7 @@ mod tests {
             std::fs::write(templates.join(folder).join("meters.txt"), text).unwrap();
         }
         let list = vec![theme("1280x720_one", &["a"]), theme("1280x720_two", &["b"])];
-        let mut run = Run::new(&base.join("cache"));
+        let mut run = Run::new(&base.join("cache"), None);
         let mut source = TapSource::new(8, 1.0).without_player();
         let pictures = |t: &lead::Themes| -> Vec<bool> {
             t.items.iter().map(|i| !i.art_file.is_empty()).collect()

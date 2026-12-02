@@ -670,6 +670,17 @@ fn controls_word(
     )
 }
 
+/// The clock a face is handed, in milliseconds: one for as long as the
+/// display runs, and never a session's own. A remote display shows session
+/// after session with the one face, which reads what it kept (when its bar
+/// came, when it is to leave) against the clock: begun again at nothing,
+/// a bar that was there would be drawn with nothing of it showing until
+/// the new clock had come as far as the old.
+fn face_clock_ms() -> u64 {
+    static BEGAN: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    BEGAN.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
 fn session(
     run: &Run,
     mut remote: Option<&mut RemoteSession>,
@@ -1740,7 +1751,7 @@ fn session(
                     fonts: &assets.fonts,
                     width: frame.width,
                     height: frame.height,
-                    now_ms: started.elapsed().as_millis() as u64,
+                    now_ms: face_clock_ms(),
                     wall: &wall,
                     ours: screen_ours || remote_face,
                     screen_off: screen.off(),
@@ -2119,7 +2130,7 @@ fn session(
                         fonts: &assets.fonts,
                         width: skin.width,
                         height: skin.height,
-                        now_ms: started.elapsed().as_millis() as u64,
+                        now_ms: face_clock_ms(),
                         wall: &wall,
                         ours: screen_ours || remote_face,
                         screen_off: screen.off(),
