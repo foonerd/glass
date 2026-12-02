@@ -637,7 +637,7 @@
       ['Synced', st.synced || '']]).concat(state.face ? [['Glass interface', interfaceWords(st)], ['Controls', st.controls || (st.face_shown ? 'not drawn yet' : 'none: the Glass interface is not shown')], ['Theme from the gallery', state.config && state.config.theme_labels ? 'its ways offered: Player, Own, Folder' : 'its ways not offered']] : []).concat([
       ['Play here', st.play_here ? st.play_here.state + (st.play_here.shape ? ' · ' + st.play_here.shape : '') + (st.play_here.output ? ' · ' + st.play_here.output : '') + (st.play_here.on ? ' · volume ' + st.play_here.gain : '') : ''],
       ['Language of the dates', st.language ? st.language + (state.config && state.config.language ? ' · this remote\'s own' : ' · the player\'s') : ''],
-      ['The movie', st.movie || ''],
+      ['The movie', st.movie || (String((state.prerequisites || {}).os || '').toLowerCase() === 'android' ? 'none: the Android app does not show the picture of a video file' : 'none')],
       ['This page', st.page || '']
     ]);
   }

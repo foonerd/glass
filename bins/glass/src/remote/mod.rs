@@ -919,6 +919,18 @@ impl RemoteApp {
     pub fn set_phase(&self, phase: &str) {
         self.set_status(|s| s.phase = phase.to_string());
     }
+
+    /// A session begins, with the Glass interface or without it. The word
+    /// on the bar of controls is a session's own, said where it draws the
+    /// interface: the one of the session before is let go, or a session
+    /// without the interface would stand in the Status with a bar it does
+    /// not have.
+    pub fn begin_face(&self, shown: bool) {
+        self.set_status(|s| {
+            s.face_shown = shown;
+            s.controls.clear();
+        });
+    }
 }
 
 /// Serve the page on the configured port from a thread of its own.
@@ -1583,6 +1595,30 @@ mod tests {
         assert_eq!(percent_decode("a%20b+c%2Fd"), "a b c/d");
         assert_eq!(percent_decode("bad%zz"), "bad%zz");
         assert_eq!(percent_decode("tail%2"), "tail%2");
+    }
+
+    #[test]
+    fn a_session_that_begins_lets_the_bar_s_word_of_the_one_before_go() {
+        let dir = std::env::temp_dir().join(format!("glass-remote-bf-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let app = RemoteApp::new(
+            dir.join("config.json"),
+            dir.join("cache"),
+            RemoteConfig::default(),
+        );
+        app.begin_face(true);
+        app.set_status(|s| s.controls = "shown, the look's word".to_string());
+        assert!(app.status().face_shown);
+        // The player's screen goes back to the kiosk: the next session has
+        // no interface, and no bar to speak of.
+        app.begin_face(false);
+        assert!(!app.status().face_shown);
+        assert_eq!(app.status().controls, "");
+        // And one with the interface says its own word anew.
+        app.set_status(|s| s.controls = "hidden, this remote's word".to_string());
+        app.begin_face(true);
+        assert_eq!(app.status().controls, "");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -1548,7 +1548,7 @@ pub fn remote_main(
                 }
             );
         }
-        app.set_status(|s| s.face_shown = shown);
+        app.begin_face(shown);
         let mut no_face = None;
         let face_here = if shown { &mut *face } else { &mut no_face };
         match session(&run, Some(&mut remote), &mut window, face_here) {
