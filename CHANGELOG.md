@@ -2,6 +2,16 @@
 
 All notable changes to Glass are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.66] - 2026-12-02
+
+### Changed
+
+- **A remote on an X server with no window manager says that its full screen did not take.** Where no window manager runs, a window asked to be full screen keeps the size it was made at, the theme's, while the display goes on drawing for the whole screen: a theme of another size than the screen shows cut, and nothing on the screen says why. The remote now asks the X server itself for the window's size, two seconds into a session and every ten seconds after. Where that is not the size the display draws for, the page's Status has the row "Window" with both sizes and the two ways out: start a window manager with the X server, or set Window to Windowed in the page's Display panel. The remote's log says the same once, as a warning, and its report carries the row. Nothing is said where the two sizes agree, nor on Wayland, Windows or Android, where the case does not arise.
+
+### Diagnostics
+
+This is one for a remote: its Status panel, its log and its report carry the check. Troubleshooting has the line for a remote's picture cut on an X server with no window manager. Find a problem and the player's sheet are as they were.
+
 ## [0.11.65] - 2026-12-02
 
 ### Changed
