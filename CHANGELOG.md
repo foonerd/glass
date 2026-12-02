@@ -2,6 +2,18 @@
 
 All notable changes to Glass are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.61] - 2026-12-02
+
+### Added
+
+- **An extra for a remote with the Glass interface: how it takes its theme, from the Themes gallery.** Asked for on the forum, for a phone or a tablet as the remote of a player across the room. A remote takes its theme in one of three ways, set on its settings page under Theme: the player's, an own theme of the player's, or a theme from a folder on its own machine. With the new switch on, in the page's panel The Glass interface, "Change how this remote takes its theme from the Themes gallery", the gallery's header on that remote names the three as Player, Own and Folder, the one in force lit, and a touch on another changes to it. The gallery stays open and shows that way's themes. The switch is off as a remote comes and after an upgrade, and off nothing of it is shown or taken.
+- **Each way keeps what it had.** Changing the way, from the gallery or on the settings page, keeps the theme and the meters the way just left had, and coming back finds them: an own theme of the player's while the player still has it, a folder's theme while the folder still holds it. A way taken for the first time starts from the theme the player shows, or the folder's first. Folder is offered only where the settings name a themes folder; without one it stands dim and takes no touch.
+- **The player is never told.** As with every pick on a remote that does not follow the player, a change of the way is this remote's alone. Player means the remote shows what the player shows from then on; it does not carry the remote's theme to the player.
+
+### Diagnostics
+
+The remote page's Status panel, and the report made from it, say whether the ways are offered ("Theme from the gallery"). The remote's log says each change ("the face set this remote's own theme"), and a word on the way that reaches a remote whose switch is off is said and not taken. Troubleshooting has two new lines: a gallery header without the three names, and a Folder that cannot be touched. Find a problem and the player's sheet are as they were: the switch is a remote's own setting.
+
 ## [0.11.60] - 2026-12-02
 
 ### Fixed
