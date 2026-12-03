@@ -2,6 +2,16 @@
 
 All notable changes to Glass are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.71] - 2026-12-03
+
+### Changed
+
+- **A build no longer stops while GitHub's download path is down.** The build takes files from GitHub releases: the two signed components the plugin and the remotes carry, SDL's source for the Android app and its package for Windows, and the signing tool. Each was asked for by the release's download address alone, and on 8 November 2026 that path answered 504 for every repository for over an hour while GitHub's API served the same files: that day's release waited on it. `scripts/fetch.sh`, the build's one download, now asks the API for a release's file that did not arrive by its download address, with the workflow's own token where one is set (`GH_TOKEN`; without one the two questions a file costs count against the sixty an hour GitHub allows an address). `scripts/fetch-components.sh` fetches through it and has no download of its own. That way is taken only on such a day, so CI takes it at every push (`scripts/fetch-check.sh`: one release file fetched with the download address closed, held to its digest), and a break shows there first. What arrives is held as before to its digest, or to the signed sums and manifests, whichever way it came: the way a file travels decides nothing about whether it is trusted. Nothing on a player changes; a player's own downloads are as they were.
+
+### Diagnostics
+
+None new is needed: nothing a user meets is added or changed.
+
 ## [0.11.70] - 2026-12-03
 
 ### Changed
