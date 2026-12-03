@@ -6,7 +6,8 @@
 # (keys/release-signing.pub), each archive against the sums, and each archive's own
 # MANIFEST against its signature and its files. Unpacked under
 # target/components/<name>/<arch>/, where package.sh looks. The same fetch Outcast
-# uses for evotap and evopeg.
+# uses for evotap and evopeg. GH_TOKEN, when set, authenticates the questions
+# to GitHub's API that scripts/fetch.sh falls back to.
 #
 #   scripts/fetch-components.sh                 every component, every architecture
 #   scripts/fetch-components.sh outcast-lite    one component
@@ -22,8 +23,12 @@ ARCHES="arm armv7 armv8 x64"
 PUB="$ROOT/keys/release-signing.pub"
 COMPONENTS_ROOT=${COMPONENTS_ROOT:-$ROOT}
 
+# Every file through the build's one download (scripts/fetch.sh): tried
+# again where a connection fails or stalls, and asked for through GitHub's
+# API where the release's download address does not deliver. What arrives
+# is held to the signed sums below, whichever way it came.
 fetch() { # url, file
-  curl -fsSL --retry 3 --retry-delay 5 -o "$2" "$1" || { echo "fetch-components: $1 did not arrive" >&2; exit 1; }
+  bash "$ROOT/scripts/fetch.sh" "$1" "$2" || { echo "fetch-components: $1 did not arrive" >&2; exit 1; }
 }
 
 one() {

@@ -41,6 +41,11 @@ jobs:
     name: cross builds, the plugin zip, the remotes' archives
     runs-on: ubuntu-24.04
     container: ghcr.io/foonerd/glass-builder@sha256:1d6d085cbf23ff53628402be14e87a5ffe996416894684e596956143365800da
+    # Where a release's download address does not deliver, the build's
+    # downloads ask GitHub's API for the same file (scripts/fetch.sh), with
+    # this job's own token, which reads only.
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install && rustup show active-toolchain
@@ -119,6 +124,11 @@ jobs:
     name: windows cross build
     runs-on: ubuntu-24.04
     container: ghcr.io/foonerd/glass-builder@sha256:1d6d085cbf23ff53628402be14e87a5ffe996416894684e596956143365800da
+    # Where a release's download address does not deliver, the build's
+    # downloads ask GitHub's API for the same file (scripts/fetch.sh), with
+    # this job's own token, which reads only.
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install && rustup show active-toolchain && rustup target add x86_64-pc-windows-gnu
@@ -140,6 +150,11 @@ jobs:
   android:
     name: android build
     runs-on: ubuntu-24.04
+    # Where a release's download address does not deliver, the build's
+    # downloads ask GitHub's API for the same file (scripts/fetch.sh), with
+    # this job's own token, which reads only.
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install && rustup show active-toolchain && rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
@@ -207,6 +222,11 @@ jobs:
       # Linux archives carry it: evovpeg's Windows build, fetched and verified
       # here, placed before the signing so it is signed as the display is.
       - name: The movie's decoder beside the display, for the Windows archive
+        # This job's token may write: it is given to the two steps that
+        # download, for the API's questions where a release's download
+        # address does not deliver (scripts/fetch.sh), and to no other.
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           scripts/fetch-components.sh evovpeg
           v=$(sed -n 's/^VERSION=//p' components/evovpeg.lock)
@@ -229,6 +249,7 @@ jobs:
         if: ${{ vars.TRUSTED_SIGNING_ACCOUNT != '' }}
         run: scripts/sign-windows.sh
         env:
+          GH_TOKEN: ${{ github.token }}
           TRUSTED_SIGNING_ENDPOINT: ${{ vars.TRUSTED_SIGNING_ENDPOINT }}
           TRUSTED_SIGNING_ACCOUNT: ${{ vars.TRUSTED_SIGNING_ACCOUNT }}
           TRUSTED_SIGNING_PROFILE: ${{ vars.TRUSTED_SIGNING_PROFILE }}
