@@ -2,6 +2,16 @@
 
 All notable changes to Glass are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.69] - 2026-12-03
+
+### Fixed
+
+- **The forecast no longer waits five minutes after a cold start.** A player asks for its forecast as it starts. Where the network came up a few seconds later, as on a wired player whose address is leased after the plugin is up, that first ask failed and the next was five minutes away: the idle screen stood without its forecast for that long, and the sheet listed the failure among the player's recent problems. With no network at all the forecast is now asked for again after ten seconds, then at twice the wait each time, up to the five minutes: it comes within seconds of the network. A source that answers and refuses, or does not answer in time, is asked again after five minutes as before. An ask without network is no longer written as a warning until it has lasted the five minutes, so a start leaves the sheet's recent problems empty.
+
+### Diagnostics
+
+Find a problem's check of the forecast, the Status tab's Forecast row and the sheet are as they were, and say why there is none for as long as that lasts. Troubleshooting's line on a missing forecast says how it is asked for again.
+
 ## [0.11.68] - 2026-12-02
 
 ### Changed
