@@ -35,6 +35,18 @@ function agent(version) {
 // older than the last of these is no longer shown.
 const EVERY_MS = 30 * 60 * 1000;
 const RETRY_MS = 5 * 60 * 1000;
+// With no network at all, as in the first seconds after the player starts
+// (a forecast asked six seconds before the address was leased waited the
+// five minutes for its next ask), the forecast is asked for again soon:
+// after ten seconds, then each wait twice the last, up to the five
+// minutes. A source that answers and refuses is not asked harder: every
+// other failure waits the five minutes. `NO_NETWORK` is what the
+// Manager's request says of one that could not be made.
+const SOON_MS = 10 * 1000;
+const NO_NETWORK = 'network';
+function retryAfter(offline) {
+  return offline > 0 ? Math.min(RETRY_MS, SOON_MS * Math.pow(2, offline - 1)) : RETRY_MS;
+}
 const STALE_MS = 3 * 60 * 60 * 1000;
 const LIMIT_BYTES = 256 * 1024;
 const TIMEOUT_MS = 15000;
@@ -192,6 +204,8 @@ class Forecast {
     this.place = null;
     this.unit = 'C';
     this.read = null;
+    // How many asks in a row found no network at all.
+    this.offline = 0;
     this.error = '';
     // What the first source said when the second served the reading on
     // show; empty while the first serves.
@@ -306,8 +320,8 @@ class Forecast {
         return read;
       })
       .catch(function (e) {
+        // Said once the second source has answered or not, in one line.
         firstError = why(e);
-        self.logger.warn('weather: ' + SOURCE.name + ' did not answer (' + firstError + '); asking ' + metno.SOURCE.name);
         return Promise.resolve()
           .then(function () { return self.ask(metno.forecastUrl(where)); })
           .then(function (answer) {
@@ -321,9 +335,10 @@ class Forecast {
         // The place or the unit changed while this was on its way: not this one's to keep.
         if (self.place !== where || self.unit !== degrees) return;
         self.read = read;
+        self.offline = 0;
         self.error = '';
         self.firstError = read.source === SOURCE.name ? '' : firstError;
-        if (self.firstError) self.logger.info('weather: the forecast from ' + read.source);
+        if (self.firstError) self.logger.warn('weather: ' + SOURCE.name + ' did not answer (' + firstError + '); the forecast from ' + read.source);
         self.save();
         self.push(message(read));
         self.schedule(EVERY_MS);
@@ -332,9 +347,13 @@ class Forecast {
         if (self.place !== where || self.unit !== degrees) return;
         self.error = (firstError ? SOURCE.name + ': ' + firstError + '; ' + metno.SOURCE.name + ': ' : '') + why(e);
         self.error = self.error.slice(0, 240);
-        self.logger.warn('weather: no forecast: ' + self.error);
+        self.offline = firstError === NO_NETWORK && why(e) === NO_NETWORK ? self.offline + 1 : 0;
+        const wait = retryAfter(self.offline);
+        // No network yet is no problem to report until it has lasted.
+        if (wait < RETRY_MS) self.logger.info('weather: no network yet; asking again in ' + Math.round(wait / 1000) + ' s');
+        else self.logger.warn('weather: no forecast: ' + self.error);
         self.push(message(self.current()));
-        self.schedule(RETRY_MS);
+        self.schedule(wait);
       });
     return this.asking;
   }
@@ -359,7 +378,7 @@ class Forecast {
 }
 
 module.exports = {
-  Forecast: Forecast, SOURCE: SOURCE, SOURCES: SOURCES, EVERY_MS: EVERY_MS, RETRY_MS: RETRY_MS, STALE_MS: STALE_MS,
+  Forecast: Forecast, SOURCE: SOURCE, SOURCES: SOURCES, EVERY_MS: EVERY_MS, RETRY_MS: RETRY_MS, SOON_MS: SOON_MS, retryAfter: retryAfter, STALE_MS: STALE_MS,
   place: place, unit: unit, agent: agent, forecastUrl: forecastUrl, searchUrl: searchUrl, secondSearchUrl: secondSearchUrl,
   found: found, foundSecond: foundSecond, reading: reading, message: message
 };

@@ -119,6 +119,49 @@ test('a place chosen is kept, asked for at once, pushed, and asked for again in 
   assert.strictEqual(forecast.set({ place: { name: 'x' } }), null, 'a place that is none is refused');
 });
 
+test('with no network at all the forecast is asked for again soon, each wait twice the last, up to the five minutes', async function () {
+  // What the Manager's request says of one that could not be made, as in
+  // the seconds after a start before the address is leased.
+  const none = function () { return Object.assign(new Error('getaddrinfo EAI_AGAIN'), { code: 'network' }); };
+  const said = [];
+  const answers = [];
+  for (let i = 0; i < 6; i += 1) answers.push(none(), none());
+  answers.push(ANSWER, new Error('down'), new Error('down'), none(), none(), none(), Object.assign(new Error('refused'), { code: 'http-429' }));
+  const { forecast, world } = keeper(scratch(), answers);
+  forecast.logger = { info: function (line) { said.push('info ' + line); }, warn: function (line) { said.push('warn ' + line); } };
+  await forecast.start();
+  await forecast.set({ place: KRAKOW });
+  const waits = [];
+  for (let i = 0; i < 6; i += 1) {
+    if (i > 0) { world.fire(); await forecast.asking; }
+    waits.push(world.timers[0].ms);
+    assert.strictEqual(world.timers.length, 1);
+  }
+  assert.deepStrictEqual(waits, [10000, 20000, 40000, 80000, 160000, weather.RETRY_MS]);
+  assert.strictEqual(forecast.state().error, 'Open-Meteo: network; MET Norway: network', 'the Manager still says why there is none');
+  // Nothing is reported as a problem until it has lasted the five minutes.
+  assert.deepStrictEqual(said.map(function (l) { return l.split(' ')[0]; }), ['info', 'info', 'info', 'info', 'info', 'warn']);
+  assert.strictEqual(said[0], 'info weather: no network yet; asking again in 10 s');
+  // The first answer ends it: the forecast, and the half hour to the next.
+  world.fire();
+  await forecast.asking;
+  assert.strictEqual(forecast.current().source, 'Open-Meteo');
+  assert.deepStrictEqual(world.timers.map(function (t) { return t.ms; }), [weather.EVERY_MS]);
+  // A source that answers and fails is not asked harder.
+  world.fire();
+  await forecast.asking;
+  assert.deepStrictEqual(world.timers.map(function (t) { return t.ms; }), [weather.RETRY_MS]);
+  // No network again: the waits begin at ten seconds again.
+  world.fire();
+  await forecast.asking;
+  assert.deepStrictEqual(world.timers.map(function (t) { return t.ms; }), [10000]);
+  // One source out of reach and the other refusing is not "no network".
+  world.fire();
+  await forecast.asking;
+  assert.deepStrictEqual(world.timers.map(function (t) { return t.ms; }), [weather.RETRY_MS]);
+  assert.deepStrictEqual([weather.retryAfter(0), weather.retryAfter(1), weather.retryAfter(9)], [weather.RETRY_MS, weather.SOON_MS, weather.RETRY_MS]);
+});
+
 test('a failure keeps the last reading while it is fresh, asks again sooner, and lets go of a stale one', async function () {
   // Both sources down at each refresh: the first's failure, then the second's.
   const { forecast, world } = keeper(scratch(), [ANSWER, new Error('down'), new Error('down'), new Error('down'), new Error('down')]);
