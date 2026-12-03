@@ -42,7 +42,22 @@ BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/35.* 2>/dev/null | sort -V | tai
 [ -x "$BUILD_TOOLS/apksigner" ] || { echo "ship-android: no build tools 35 under $ANDROID_HOME" >&2; exit 1; }
 command -v cargo-ndk >/dev/null 2>&1 || cargo ndk --version >/dev/null 2>&1 || { echo "ship-android: cargo-ndk is missing (cargo install cargo-ndk)" >&2; exit 1; }
 command -v gradle >/dev/null 2>&1 || { echo "ship-android: gradle is missing" >&2; exit 1; }
+# The compiler of the JDK Gradle runs on: the one JAVA_HOME names, else the
+# one on the PATH.
+JAVAC=${JAVA_HOME:+$JAVA_HOME/bin/}javac
+command -v "$JAVAC" >/dev/null 2>&1 || { echo "ship-android: javac is missing (a JDK, not a runtime alone)" >&2; exit 1; }
 export ANDROID_NDK_HOME=$NDK
+
+# The lints of scripts/check.sh, warnings denied, for what a cfg gives to
+# Android alone, on every ABI the app ships: the host's pass never compiles
+# it, so a warning there is refused here. The app's own Java is held to the
+# same below, and `scripts/ship-android.sh lint` stops after both: a
+# release is held to this pass before its tag.
+echo "ship-android: lints for $ABIS"
+lints=""
+for abi in $ABIS; do lints="$lints -t $abi"; done
+# shellcheck disable=SC2086
+cargo ndk $lints -P "$PLATFORM" clippy --locked -p glass-android -- -D warnings
 
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
 # 0.7.20 -> 720, one code per version, rising with it.
@@ -62,6 +77,28 @@ if [ ! -f "$SDL_SRC/Android.mk" ]; then
     "$tarball" "$SDL_SHA256"
   tar -C "$SDL_HOME" -xzf "$tarball"
 fi
+
+# The app's own Java, the activity on top of SDL's, compiled by itself with
+# every lint of javac on and a warning refused, at the level Gradle compiles
+# it (Java 8 against the platform's classes). Gradle compiles it in one pass
+# with SDL's own Java, which warns by itself as released, so that pass
+# cannot refuse a warning of ours without refusing SDL's: SDL's is compiled
+# here only to be the activity's class path, its warnings not asked for.
+# The lint of the compiler's own options is left out: it speaks of the
+# Java level, not of the code.
+echo "ship-android: lints for the app's own Java (a note on a deprecated API below is of SDL's Java, compiled as released)"
+PLATFORM_JAR=$ANDROID_HOME/platforms/android-35/android.jar
+[ -f "$PLATFORM_JAR" ] || { echo "ship-android: no platform 35 under $ANDROID_HOME" >&2; exit 1; }
+JAVA_LINT=$TARGET_DIR/android/java-lint
+rm -rf "$JAVA_LINT" && mkdir -p "$JAVA_LINT/sdl" "$JAVA_LINT/own"
+javac_as_gradle() {
+  "$JAVAC" -encoding UTF-8 -source 8 -target 8 -bootclasspath "$PLATFORM_JAR:$BUILD_TOOLS/core-lambda-stubs.jar" "$@"
+}
+javac_as_gradle -nowarn -Xlint:none -d "$JAVA_LINT/sdl" "$SDL_SRC"/android-project/app/src/main/java/org/libsdl/app/*.java
+javac_as_gradle -Xlint:all,-options -Werror -cp "$JAVA_LINT/sdl" -d "$JAVA_LINT/own" "$APP"/src/main/java/io/github/foonerd/glass/*.java
+rm -rf "$JAVA_LINT"
+[ "${1:-}" != lint ] || exit 0
+
 rm -rf "$APP/jni/SDL" && ln -s "$SDL_SRC" "$APP/jni/SDL"
 rm -rf "$APP/src/main/java/org" && mkdir -p "$APP/src/main/java/org/libsdl/app"
 cp "$SDL_SRC"/android-project/app/src/main/java/org/libsdl/app/*.java "$APP/src/main/java/org/libsdl/app/"

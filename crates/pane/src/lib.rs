@@ -489,7 +489,7 @@ mod adapters {
             // lives for the call; a null device name asks for the adapters
             // themselves; a zero return ends them.
             let mut device: DisplayDeviceW = unsafe { std::mem::zeroed() };
-            device.cb = std::mem::size_of::<DisplayDeviceW>() as u32;
+            device.cb = size_of::<DisplayDeviceW>() as u32;
             if unsafe { EnumDisplayDevicesW(std::ptr::null(), index, &mut device, 0) } == 0 {
                 break;
             }
@@ -1235,10 +1235,10 @@ impl Surface {
     /// holds when it draws on the screen itself; through X's screen saver
     /// when an X server draws. False where neither is there or the card
     /// refuses.
+    #[cfg(target_os = "linux")]
     fn dpms(&self, on: bool) -> bool {
         let driver = self.driver.to_ascii_lowercase();
         if driver == "kmsdrm" {
-            #[cfg(target_os = "linux")]
             if let Some(fd) = self.drm_fd() {
                 return match dpms::set(fd, on) {
                     Ok(()) => true,
@@ -1254,18 +1254,20 @@ impl Surface {
             // Through the C library's own call, with the window's DISPLAY
             // in the environment: Rust's own spawn would ask the player's
             // glibc for a symbol it does not have.
-            #[cfg(target_os = "linux")]
-            {
-                let command = if on {
-                    c"xset dpms force on"
-                } else {
-                    c"xset dpms force off"
-                };
-                return unsafe { libc::system(command.as_ptr()) } == 0;
-            }
-            #[cfg(not(target_os = "linux"))]
-            return false;
+            let command = if on {
+                c"xset dpms force on"
+            } else {
+                c"xset dpms force off"
+            };
+            return unsafe { libc::system(command.as_ptr()) } == 0;
         }
+        false
+    }
+
+    /// Off Linux there is neither a card's handle nor an X screen saver to
+    /// ask: the connector's power is not this display's to switch.
+    #[cfg(not(target_os = "linux"))]
+    fn dpms(&self, _on: bool) -> bool {
         false
     }
 

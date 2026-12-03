@@ -7,6 +7,17 @@ ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 unset CARGO_TARGET_DIR
 
+# The lints of scripts/check.sh, warnings denied, for the two ARM targets.
+# The host's pass never compiles what a cfg gives to another target, so a
+# warning there is refused here, before anything is built for a player.
+# `scripts/ship.sh lint` stops after them: a release is held to this pass
+# before its tag.
+for triple in armv7-unknown-linux-gnueabihf aarch64-unknown-linux-gnu; do
+  echo "ship: lints ($triple)"
+  cargo clippy --locked --target "$triple" -p glass -p tap -p glass-serve -p evotap -- -D warnings
+done
+[ "${1:-}" != lint ] || exit 0
+
 # The libraries the cross builds link against, from Debian bookworm's own
 # packages, each held against the digest Debian's index gives for it.
 # Each library is looked for at its own path with -e, which follows links: a

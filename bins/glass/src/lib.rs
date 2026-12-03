@@ -26,6 +26,7 @@ use std::time::Duration;
 #[cfg(target_os = "android")]
 pub mod android;
 mod governor;
+#[cfg(not(target_os = "android"))]
 mod movietap;
 mod package;
 pub mod probe;
@@ -1028,14 +1029,24 @@ fn session(
     let mut movie_word: Option<String> = None;
     // The movie at the whole screen after a tap in its box, and the tap's
     // detector; the blurred copy behind the letterbox is made about once a
-    // second while it is full.
+    // second while it is full. The Android app shows no movie: there the
+    // picture is never at the whole screen, and what asks reads false.
+    #[cfg(not(target_os = "android"))]
     let mut movie_full = false;
+    #[cfg(target_os = "android")]
+    let movie_full = false;
+    #[cfg(not(target_os = "android"))]
     let mut movie_tap = movietap::MovieTap::default();
+    #[cfg(not(target_os = "android"))]
     let mut movie_blurred_at: Option<Instant> = None;
     // On a remote: why the film the player plays cannot be shown here (the
     // decoder missing, the file not opening), drawn in the movie's box so
     // the screen says it rather than standing empty; none while it shows.
+    // The Android app opens no film, so it has none to miss.
+    #[cfg(not(target_os = "android"))]
     let mut movie_missing: Option<String> = None;
+    #[cfg(target_os = "android")]
+    let movie_missing: Option<String> = None;
     let mut missing_was = false;
     let mut missing_panel: Option<remote::exit::MissingPanel> = None;
     // The panel's power: the player's word, the face's idle black, a touch.
@@ -2521,6 +2532,7 @@ pub(crate) fn screen_available() -> bool {
 /// frame's planes (YUV 4:2:0, `size` wide and high) in colour at a quarter
 /// of the screen, blurred as the art's backdrop is and dimmed to half; the
 /// GPU scales it to the window. A few milliseconds once a second.
+#[cfg(not(target_os = "android"))]
 fn movie_backdrop(planes: &[u8], size: (u32, u32), screen: (u32, u32)) -> Frame {
     let (vw, vh) = (size.0.max(2) as usize, size.1.max(2) as usize);
     let (qw, qh) = (

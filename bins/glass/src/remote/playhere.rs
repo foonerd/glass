@@ -214,6 +214,7 @@ impl Ring {
     /// A device's call: `out` filled with the next frames as they came,
     /// the bits untouched at a volume of 100 and scaled below it, silence
     /// where the ring gives nothing. `true` while sound flowed.
+    #[cfg(any(target_os = "linux", test))]
     pub fn pull_raw(&mut self, out: &mut [u8]) -> bool {
         let frame = self.frame_bytes();
         let taken = self.take(out.len() / frame);
@@ -241,6 +242,7 @@ impl Ring {
 
 /// Samples in the stream's own format scaled by `gain`, in place: the
 /// volume below 100 on a device opened at the stream's shape.
+#[cfg(any(target_os = "linux", test))]
 pub fn scale_in_place(format: &str, bytes: &mut [u8], gain: f32) {
     match format {
         "s16le" => {
@@ -697,8 +699,9 @@ pub struct Run {
     told: Option<(bool, u8)>,
     /// The last words written to the journal, written once per change.
     said: String,
-    /// The ALSA device named for a bit-perfect output on Linux; empty is
-    /// the system's output.
+    /// The ALSA device named for a bit-perfect output; empty is the
+    /// system's output. Linux alone has such a device to open.
+    #[cfg(target_os = "linux")]
     device: String,
     #[cfg(target_os = "linux")]
     direct: Option<Direct>,
@@ -707,7 +710,12 @@ pub struct Run {
 }
 
 impl Run {
+    /// `device` names the ALSA device for a bit-perfect output. Linux
+    /// alone opens one: on the other systems the sound goes through the
+    /// system's output, and the name is let go here.
     pub fn new(device: String) -> Self {
+        #[cfg(not(target_os = "linux"))]
+        drop(device);
         Self {
             listener: None,
             output: None,
@@ -715,6 +723,7 @@ impl Run {
             state: State::Off,
             told: None,
             said: String::new(),
+            #[cfg(target_os = "linux")]
             device,
             #[cfg(target_os = "linux")]
             direct: None,
