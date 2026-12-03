@@ -2,6 +2,16 @@
 
 All notable changes to Glass are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.70] - 2026-12-03
+
+### Changed
+
+- **Glass's own code builds without a compiler warning on every target a release ships, and a warning on any of them now refuses the build.** The lints with warnings denied ran for the host and for the browser module alone. The two ARM players, the Windows remote and the Android app were compiled with nothing denied, and sixteen warnings had gathered in code a `cfg` gives to one system: the screen's power switch, which holds a card's handle and an X screen saver only on Linux; play-here's direct ALSA device, kept in memory where there is no ALSA; and the movie's own state on Android, where no movie plays. Each is compiled only where it is used now, with no warning silenced. `scripts/ship.sh`, `scripts/ship-windows.sh` and `scripts/ship-android.sh` lint their own targets first with warnings denied and build nothing where one warns (the two ARM targets, the Windows target, the three Android ABIs; `lint` as the argument stops after that pass), so CI and every release refuse a warning on any target. The Android app's own Java, the activity, had no warning and nothing that would refuse one: the same pass compiles it by itself with every lint of `javac` on and a warning refused. Nothing a user meets changes: on the players the display, the daemon and the tap are compiled to the same machine code as before, on all three architectures; the Windows remote and the Android app differ only in the functions that held that code. SDL's own source, compiled as released for the Android app, warns by itself, once in its C on the 64-bit ABIs and in its Java; it is not Glass's code and is neither changed nor silenced.
+
+### Diagnostics
+
+None new is needed: nothing a user meets is added or changed.
+
 ## [0.11.69] - 2026-12-03
 
 ### Fixed

@@ -4,7 +4,7 @@ VU meters, spectrum analysers, turntables and cassette decks on a Volumio player
 
 <p align="center"><img src="https://raw.githubusercontent.com/wiki/foonerd/glass/images/display-turntable.png" width="720" alt="Glass on a player's screen"></p>
 
-The workspace version is **0.11.69**.
+The workspace version is **0.11.70**.
 
 ## Get it
 
@@ -64,7 +64,7 @@ flowchart LR
 
 ## Building
 
-`scripts/check.sh` runs what CI runs: formatting, clippy with warnings denied, the tests, the documentation, every shipped template rendered headless by the display just built (`scripts/render-check.sh`), the ALSA templates, the browser module linted and built for its target, the shell scripts and the plugin's JSON parsed, the inline scripts of the manager's pages and the remote's page parsed, the Windows installer's check mode, the plugin's tests, and the plugin's and the pages' scripts linted for a name nothing defines (one pinned ESLint, fetched for the run; `scripts/lint/eslint.config.js` lists the globals). `scripts/ship.sh` cross builds the display, the daemon, `tapdump` and the tap for `x64`, `armv7` and `armv8` into `bin/<arch>` and `lib/<arch>` (not committed), against Volumio's glibc, and refuses a binary that needs a newer one. `scripts/package.sh` assembles the plugin zip Volumio installs. `scripts/tap_exact.sh` proves the tap passes every format through byte for byte. The toolchain is pinned in `rust-toolchain.toml`. Every version tag publishes the plugin zip and per-architecture archives, each with the remote installer, as release assets.
+`scripts/check.sh` runs what CI runs: formatting, clippy with warnings denied, the tests, the documentation, every shipped template rendered headless by the display just built (`scripts/render-check.sh`), the ALSA templates, the browser module linted and built for its target, the shell scripts and the plugin's JSON parsed, the inline scripts of the manager's pages and the remote's page parsed, the Windows installer's check mode, the plugin's tests, and the plugin's and the pages' scripts linted for a name nothing defines (one pinned ESLint, fetched for the run; `scripts/lint/eslint.config.js` lists the globals). `scripts/ship.sh` cross builds the display, the daemon, `tapdump` and the tap for `x64`, `armv7` and `armv8` into `bin/<arch>` and `lib/<arch>` (not committed), against Volumio's glibc, and refuses a binary that needs a newer one. The host's lints never compile what a `cfg` gives to another target, so each ship script lints its own targets first, with warnings denied, and builds nothing where one warns: `scripts/ship.sh` the two ARM targets, `scripts/ship-windows.sh` the Windows target, `scripts/ship-android.sh` the three Android ABIs and the app's own Java, the activity, compiled by itself with every lint of `javac` on (SDL's Java beside it is compiled as released); with `lint` as its argument a script stops after that pass. `scripts/package.sh` assembles the plugin zip Volumio installs. `scripts/tap_exact.sh` proves the tap passes every format through byte for byte. The toolchain is pinned in `rust-toolchain.toml`. Every version tag publishes the plugin zip and per-architecture archives, each with the remote installer, as release assets.
 
 ## Standards
 
