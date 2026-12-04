@@ -2,6 +2,22 @@
 
 All notable changes to Glass are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.72] - 2026-12-04
+
+### Added
+
+- **An extra for a remote with the Glass interface: the player's Volumio page, from the sheet.** Asked for on the forum, for a phone or a tablet that is the remote and also the hand on the player's own page. With the new switch on, in the settings page's panel The Glass interface, "Open the player's Volumio page from the sheet", the sheet behind More has one more tile, Volumio. A touch on it opens the player's own page in the browser the machine opens an address with: no address to type, and none to know. The switch is off as a remote comes and after an upgrade, and off the sheet is as it was: no tile, and nothing taken.
+- **The remote hands the address to the system, and nothing more.** On Linux through `xdg-open`, on Windows as the system opens a link, on Android by Android's own ask, for which the app needs no permission it did not have. Which browser comes, and whether it fills the screen, is that browser's own setting: Glass is tied to no browser. The remote keeps running behind it, and the player is never told. The address is the player's own, the one the remote takes the album art from: port 3000 unless the player says another, and a port a player's status names outside 1 to 65535 is read as 3000, where it was cut down to sixteen bits before.
+- **The twelve tiles stand where they stood.** The tile has a column of its own at the sheet's left, at its top, in the row of the arrows, Themes and Power; the cells under it are empty and take a touch without doing anything. The player's own screen, the Face tab and Anymote never show the tile: only a remote display's settings offer it.
+
+### Fixed
+
+- **On Windows, no console window shows when the remote hands an address to the system.** The remote is a windowed program, and it started the system's opener, a console program, without the word that keeps a console window away: one could show for an instant before the browser came, when the settings page opens as the remote starts, and it would have on every touch of the new tile. The opener is started with that word now, as the remote's other program starts on Windows already were.
+
+### Diagnostics
+
+The remote page's Status panel, and the report made from it, have a row "The player's page": where the tile leads and how its last press went ("handed to the system", or "could not open it" with the system's reason), or that it is not offered while the remote shows the theme alone. The remote's log says each press, and a word for the page that reaches a remote whose switch is off is said and not taken. Troubleshooting has a new line: a Volumio tile that is not there, or that opens nothing. Find a problem and the player's sheet are as they were: the switch is a remote's own setting.
+
 ## [0.11.71] - 2026-12-03
 
 ### Changed
