@@ -4090,6 +4090,11 @@ pub struct PictureLine {
     pub span: u32,
 }
 
+/// A face's word to its host for the player's own page in the machine's
+/// browser, where the host offers it ([`Input::player_page`]): the host's
+/// own affair, never sent to the player.
+pub const PLAYER_PAGE: &str = "player-page";
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Input {
     pub levels: Levels,
@@ -4135,6 +4140,13 @@ pub struct Input {
     /// Play here: served by the player, and what this host does with it.
     #[serde(default)]
     pub play_here: PlayHere,
+    /// The player's own page in this machine's browser: an extra a remote
+    /// display offers where its settings turn it on, and the host's own
+    /// word, as Play here's `here` is. The player's own screen and a page
+    /// in a browser never say it. A face shows the way there only then,
+    /// and asks for it with the word [`PLAYER_PAGE`].
+    #[serde(default)]
+    pub player_page: bool,
     /// The plugin's last answer to this display's `themes` ask, with the
     /// previews that have landed; none until one was asked.
     #[serde(default)]

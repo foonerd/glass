@@ -20,6 +20,30 @@ extern "C" {
     fn SDL_AndroidGetInternalStoragePath() -> *const c_char;
     fn SDL_SetHint(name: *const c_char, value: *const c_char) -> c_int;
     fn SDL_AndroidSendMessage(command: u32, param: c_int) -> c_int;
+    fn SDL_OpenURL(url: *const c_char) -> c_int;
+    fn SDL_GetError() -> *const c_char;
+}
+
+/// Open an address the system's way: SDL's activity asks Android to show
+/// it, and Android starts the browser the user has set as theirs. It asks
+/// for no permission. An error where Android has nothing that opens an
+/// address, in SDL's words.
+pub fn open_address(url: &str) -> Result<(), String> {
+    let c = CString::new(url).map_err(|_| "the address holds a zero byte".to_string())?;
+    // SAFETY: a zero-terminated string that lives across the call; SDL is
+    // up, since the display draws through it.
+    if unsafe { SDL_OpenURL(c.as_ptr()) } == 0 {
+        return Ok(());
+    }
+    // SAFETY: SDL's own error text, a zero-terminated string it owns.
+    let said = unsafe { CStr::from_ptr(SDL_GetError()) }
+        .to_string_lossy()
+        .into_owned();
+    Err(if said.is_empty() {
+        "Android opened nothing for the address".to_string()
+    } else {
+        said
+    })
 }
 
 /// The message to the app's activity that opens the system's screen where

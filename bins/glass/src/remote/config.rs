@@ -451,6 +451,13 @@ pub struct RemoteConfig {
     /// face's word for such a change is refused.
     #[serde(default)]
     pub theme_labels: bool,
+    /// The player's own page from the face's sheet: an extra, off unless
+    /// turned on. On, the sheet on this remote carries a tile that opens
+    /// the player's Volumio page in this machine's own browser, the one
+    /// the system opens an address with. Off, the sheet shows none of it
+    /// and the face's word for it is refused.
+    #[serde(default)]
+    pub player_page: bool,
     /// The UDP port this remote hears the player's frames on, one number a
     /// firewall rule can name; 0 lets the system choose one, as before
     /// 0.9.10. A port in use falls back to one the system chooses.
@@ -565,6 +572,7 @@ impl Default for RemoteConfig {
             test_releases: false,
             upload_install: false,
             theme_labels: false,
+            player_page: false,
             frames_port: intake::remote::DEFAULT_REMOTE_FRAMES_PORT,
             play_here: false,
             play_here_gain: DEFAULT_PLAY_HERE_GAIN,
@@ -1122,11 +1130,16 @@ mod tests {
         let text = serde_json::to_string(&before).unwrap();
         assert!(!text.contains("theme_kept"), "{text}");
         assert!(text.contains("\"theme_labels\":false"));
+        assert!(text.contains("\"player_page\":false"));
         let old: RemoteConfig = serde_json::from_str(
             r#"{ "players": { "p": { "host": "player.local", "theme": { "mode": "follow" } } } }"#,
         )
         .unwrap();
         assert!(old.players["p"].theme_kept.is_empty() && !old.theme_labels);
+        assert!(
+            !old.player_page,
+            "an extra is off in a settings file from before it"
+        );
         // The way changes: what it had is kept, whoever changed it.
         let mut next = before.clone();
         next.players.get_mut(&id).unwrap().theme = ThemeChoice::Follow { same_meter: false };

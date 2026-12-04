@@ -220,6 +220,12 @@ impl Beacon {
         format!("http://{}:{}", self.address(), self.manager_port)
     }
 
+    /// The player's own address, where Volumio answers: its interface in a
+    /// browser, and the album art a remote fetches.
+    pub fn player_url(&self) -> String {
+        format!("http://{}:{}", self.address(), self.player_port)
+    }
+
     /// One beacon datagram, or none when it is not a player's.
     pub fn parse(bytes: &[u8], from: IpAddr) -> Option<Self> {
         let value: Value = serde_json::from_slice(bytes).ok()?;
@@ -294,6 +300,7 @@ impl Beacon {
             player_port: beacon
                 .get("player_port")
                 .and_then(Value::as_u64)
+                .filter(|p| (1..=65535).contains(p))
                 .map(|p| p as u16)
                 .unwrap_or(DEFAULT_PLAYER_PORT),
             release: text("release"),
@@ -1218,6 +1225,11 @@ mod tests {
         assert_eq!(beacon.name, "player");
         assert_eq!(beacon.address(), "192.168.1.5");
         assert_eq!(beacon.manager_url(), "http://192.168.1.5:5582");
+        assert_eq!(
+            beacon.player_url(),
+            "http://192.168.1.5:3000",
+            "Volumio's own port where the beacon names none"
+        );
         assert!(
             Beacon::parse(br#"{"glass":"player","protocol":1}"#, ip).is_none(),
             "a player of the earlier wire is not for this remote"
@@ -1226,6 +1238,16 @@ mod tests {
         let bare = Beacon::parse(br#"{"glass":"player","protocol":2,"name":"x"}"#, ip).unwrap();
         assert_eq!(bare.frames_port, DEFAULT_FRAMES_PORT);
         assert_eq!(Beacon::named("player.local").address(), "player.local");
+        assert_eq!(
+            Beacon::named("player.local").player_url(),
+            "http://player.local:3000"
+        );
+        let moved = Beacon::parse(
+            br#"{"glass":"player","protocol":2,"name":"x","player_port":8080}"#,
+            ip,
+        )
+        .unwrap();
+        assert_eq!(moved.player_url(), "http://192.168.1.5:8080");
     }
 
     #[test]
@@ -1241,6 +1263,21 @@ mod tests {
         assert_eq!(beacon.manager_port, 5582);
         assert_eq!(beacon.name, "player");
         assert_eq!(beacon.address(), "player.local");
+        assert_eq!(beacon.player_url(), "http://player.local:3000");
+        for (said, port) in [
+            ("8080", 8080),
+            ("70000", 3000),
+            ("0", 3000),
+            ("\"x\"", 3000),
+        ] {
+            let status: Value =
+                serde_json::from_str(&format!(r#"{{"beacon":{{"player_port":{said}}}}}"#)).unwrap();
+            assert_eq!(
+                Beacon::from_status(&status, "player.local", 5582).player_port,
+                port,
+                "a port that is none is Volumio's own: {said}"
+            );
+        }
         let bare = Beacon::from_status(&Value::Null, "10.0.0.5", 5590);
         assert_eq!(bare.frames_port, DEFAULT_FRAMES_PORT);
         assert_eq!(bare.manager_port, 5590);

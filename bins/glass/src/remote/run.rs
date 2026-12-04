@@ -116,6 +116,10 @@ pub struct RemoteSession {
     /// The ways this remote takes its theme, for the gallery's header;
     /// none where that extra is off.
     ways: Vec<lead::ThemeMode>,
+    /// Whether the face's sheet offers the player's own page here: the
+    /// extra is on in this remote's settings and the session draws the
+    /// Glass interface.
+    player_page: bool,
     /// A design that names more bars than are measured, as last said in
     /// the log: the meter, its number and what is measured.
     bars_said: Option<(String, usize, usize)>,
@@ -320,6 +324,62 @@ impl RemoteSession {
     /// switch and volume): taken here, never sent to the player.
     pub fn play_here_command(&mut self, command: &intake::Command) -> bool {
         self.play_here.command(&self.app, command)
+    }
+
+    /// Whether the face's sheet offers the player's own page on this
+    /// remote: the host's word to the face, each frame.
+    pub fn player_page_offered(&self) -> bool {
+        self.player_page
+    }
+
+    /// A session's word on the player's page, said as it begins: offered
+    /// where the extra is `on` in this remote's settings and the Glass
+    /// interface is `shown`, and the Status row says which it is.
+    fn offer_player_page(&mut self, on: bool, shown: bool) {
+        self.player_page = on && shown;
+        let words = match (on, shown) {
+            (false, _) => String::new(),
+            (true, false) => "not offered: the Glass interface is not shown".to_string(),
+            (true, true) => player_page_words(&self.beacon.player_url(), None),
+        };
+        self.app.set_status(|s| s.player_page = words);
+    }
+
+    /// The face's word for the player's own page ([`lead::PLAYER_PAGE`]):
+    /// this remote's own affair, never sent to the player. Where the extra
+    /// is on, the player's address is handed to the system to open, in the
+    /// browser the user has set as theirs; where it is off the word is
+    /// refused, and said. `true` when the word was this one.
+    pub fn player_page_command(&mut self, command: &intake::Command) -> bool {
+        match page_word(self.player_page, command) {
+            PageWord::Other => return false,
+            PageWord::Refused => {
+                logline::say!(
+                    Info,
+                    "remotes",
+                    "the face's word for the player's page is not taken: this remote does not offer it"
+                );
+                return true;
+            }
+            PageWord::Open => {}
+        }
+        let url = self.beacon.player_url();
+        let went = open_address(&url);
+        match &went {
+            Ok(()) => logline::say!(
+                Info,
+                "remotes",
+                "the player's page handed to the system to open: {url}"
+            ),
+            Err(err) => logline::say!(
+                Warn,
+                "remotes",
+                "the player's page could not be opened ({err}): {url}"
+            ),
+        }
+        self.app
+            .set_status(|s| s.player_page = player_page_words(&url, Some(&went)));
+        true
     }
 
     /// The gallery's ask as this session leaves it, for the one that begins.
@@ -867,11 +927,80 @@ fn start_detached(program: &str, args: &[&str]) -> Result<i32, String> {
 
 #[cfg(any(not(unix), target_os = "android"))]
 fn start_detached(program: &str, args: &[&str]) -> Result<i32, String> {
-    std::process::Command::new(program)
-        .args(args)
+    let mut command = std::process::Command::new(program);
+    command.args(args);
+    // On Windows a console program started from this windowed one would
+    // open a console window of its own for as long as it runs: `cmd`,
+    // which hands an address to the system, for an instant over the
+    // picture. None opens; a program with windows of its own is as it was.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
         .spawn()
         .map(|child| child.id() as i32)
         .map_err(|e| e.to_string())
+}
+
+/// What a remote makes of one of the face's words, read as the word for
+/// the player's page.
+#[derive(Debug, PartialEq, Eq)]
+enum PageWord {
+    /// Another word: not this one's affair.
+    Other,
+    /// The word, on a remote that does not offer the page: refused, and
+    /// still the remote's own, so it never travels to the player.
+    Refused,
+    /// The word, on a remote that offers the page: the page is opened.
+    Open,
+}
+
+fn page_word(offered: bool, command: &intake::Command) -> PageWord {
+    if command.name != lead::PLAYER_PAGE {
+        PageWord::Other
+    } else if offered {
+        PageWord::Open
+    } else {
+        PageWord::Refused
+    }
+}
+
+/// Hand an address to the system to open its own way, in the browser the
+/// user has set as theirs: Android's own ask, `start` on Windows, `open`
+/// on macOS, `xdg-open` elsewhere. Started, not waited for: `Ok` says the
+/// system took the ask, and what a browser then does with the address is
+/// the browser's.
+pub(super) fn open_address(url: &str) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        crate::android::open_address(url)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        start_detached("cmd", &["/C", "start", "", url]).map(|_| ())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        start_detached("open", &[url]).map(|_| ())
+    }
+    #[cfg(not(any(target_os = "android", target_os = "windows", target_os = "macos")))]
+    {
+        start_detached("xdg-open", &[url]).map(|_| ())
+    }
+}
+
+/// The Status row of the player's page on a remote that offers it: where
+/// the sheet's tile leads, and how its last press went once there was one.
+pub(super) fn player_page_words(url: &str, went: Option<&Result<(), String>>) -> String {
+    let leads = format!("on the sheet, opens {url} in this machine's browser");
+    match went {
+        None => leads,
+        Some(Ok(())) => format!("{leads} · the last press was handed to the system"),
+        Some(Err(err)) => format!("{leads} · the last press could not open it: {err}"),
+    }
 }
 
 /// Open `url`, the settings page, in a browser: the program `GLASS_BROWSER`
@@ -921,14 +1050,15 @@ pub(super) fn open_browser(app: &RemoteApp, cache: &std::path::Path, url: &str) 
             return;
         }
     }
-    #[cfg(target_os = "windows")]
-    let result = start_detached("cmd", &["/C", "start", "", url]);
-    #[cfg(target_os = "macos")]
-    let result = start_detached("open", &[url]);
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    let result = start_detached("xdg-open", &[url]);
+    // The Android app has never opened its settings page by itself (there
+    // is no program to start for it there), and that stays so: on Android
+    // only the sheet's tile opens an address.
+    #[cfg(target_os = "android")]
+    let result: Result<(), String> = Err("the app opens no page of its own".to_string());
+    #[cfg(not(target_os = "android"))]
+    let result = open_address(url);
     match result {
-        Ok(_) => logline::say!(
+        Ok(()) => logline::say!(
             Info,
             "remotes",
             "settings page opened the system's way: {url}; its window is the browser's to close"
@@ -1366,7 +1496,7 @@ pub fn remote_main(
         };
         app.set_phase("syncing");
         let home = cache_dir.join(beacon.address().replace([':', '/'], "_"));
-        let player_http = format!("http://{}:{}", beacon.address(), beacon.player_port);
+        let player_http = beacon.player_url();
         let mut sync = Sync::new(&home, &beacon.manager_url(), &player_http);
         let mut config_version = String::new();
         let mut settings_mark = None;
@@ -1523,6 +1653,8 @@ pub fn remote_main(
                 config.theme_labels && face.is_some(),
                 config.themes_dir.is_some(),
             ),
+            // Said below, once it is known whether the interface is drawn.
+            player_page: false,
             bars_said: None,
             settings: settings_mark
                 .filter(|_| !follow)
@@ -1566,6 +1698,7 @@ pub fn remote_main(
             );
         }
         app.begin_face(shown);
+        remote.offer_player_page(config.player_page, shown);
         let mut no_face = None;
         let face_here = if shown { &mut *face } else { &mut no_face };
         match session(&run, Some(&mut remote), &mut window, face_here) {
@@ -1577,6 +1710,42 @@ pub fn remote_main(
                 continue;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod player_page_tests {
+    use super::{page_word, player_page_words, PageWord};
+
+    #[test]
+    fn the_word_for_the_players_page_is_the_remotes_own_and_opens_only_where_offered() {
+        let word = intake::Command::new(lead::PLAYER_PAGE);
+        assert_eq!(page_word(true, &word), PageWord::Open);
+        assert_eq!(
+            page_word(false, &word),
+            PageWord::Refused,
+            "with the extra off the word opens nothing, and is not the player's either"
+        );
+        for other in ["play-here", "toggle", "player-page.more", ""] {
+            let other = intake::Command::new(other);
+            assert_eq!(page_word(true, &other), PageWord::Other);
+            assert_eq!(page_word(false, &other), PageWord::Other);
+        }
+    }
+
+    #[test]
+    fn the_status_row_says_where_the_tile_leads_and_how_its_last_press_went() {
+        let url = "http://192.168.1.5:3000";
+        assert_eq!(
+            player_page_words(url, None),
+            "on the sheet, opens http://192.168.1.5:3000 in this machine's browser"
+        );
+        assert!(player_page_words(url, Some(&Ok(())))
+            .ends_with(" · the last press was handed to the system"));
+        assert!(
+            player_page_words(url, Some(&Err("no xdg-open".to_string())))
+                .ends_with(" · the last press could not open it: no xdg-open")
+        );
     }
 }
 

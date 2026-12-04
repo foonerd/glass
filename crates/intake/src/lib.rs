@@ -3346,6 +3346,8 @@ impl Source for TapSource {
             heard,
             language: self.language.clone(),
             play_here: self.play_here.clone(),
+            // A remote's own word, said by the remote each frame.
+            player_page: false,
             bins: Bins {
                 values: self.spectrum_held.clone(),
                 bank: self.bank_held.clone(),
@@ -3703,6 +3705,7 @@ pub fn input_from_records(
         picture: None,
         language: String::new(),
         play_here: Default::default(),
+        player_page: false,
         levels,
         bins: Bins {
             values: bins,

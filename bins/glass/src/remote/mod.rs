@@ -94,6 +94,11 @@ pub struct Status {
     /// The language of the face's dates in force: this remote's own where
     /// set, else the player's; empty before the session began.
     pub language: String,
+    /// The player's own page from the face's sheet, where this remote
+    /// offers it: where the tile leads, and how its last press went, or
+    /// why a remote with the extra on does not offer it; empty where the
+    /// extra is off.
+    pub player_page: String,
 }
 
 /// What this machine has for the display to run, for the page's

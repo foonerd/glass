@@ -1207,6 +1207,8 @@ fn session(
         // folder's themes are its own list.
         if let Some(remote) = remote.as_deref_mut() {
             remote.themes_tick(&mut source, &mut input, &skin.name);
+            // And says whether its sheet offers the player's own page.
+            input.player_page = remote.player_page_offered();
         }
         // The picture of a video file the player plays, where the switch is
         // on and the meter on show gives it a box.
@@ -1330,11 +1332,15 @@ fn session(
         }
         // The face's commands go the way the theme's buttons go; Play
         // here's are a remote's own and stay here, and so are its words
-        // about themes on a remote that keeps a theme of its own.
+        // about themes on a remote that keeps a theme of its own, and its
+        // word for the player's page.
         if let Some(face) = face.as_deref_mut() {
             for command in face.commands() {
                 if let Some(remote) = remote.as_deref_mut() {
-                    if remote.play_here_command(&command) || remote.theme_command(&command) {
+                    if remote.play_here_command(&command)
+                        || remote.theme_command(&command)
+                        || remote.player_page_command(&command)
+                    {
                         continue;
                     }
                 }
