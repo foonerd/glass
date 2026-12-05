@@ -31,6 +31,31 @@ fetch() { # url, file
   bash "$ROOT/scripts/fetch.sh" "$1" "$2" || { echo "fetch-components: $1 did not arrive" >&2; exit 1; }
 }
 
+# This machine's openssl must be able to make the check every component is
+# held to: an Ed25519 signature over the file as it is, which OpenSSL has
+# from 3.0. Tried once, on a key and a text made for it, before the first
+# component is fetched, so that a check openssl cannot make is never taken
+# for a file that is not signed.
+CAN_CHECK=
+openssl_checks() {
+  [[ -z "$CAN_CHECK" ]] || return 0
+  local trial
+  trial=$(mktemp -d)
+  if printf 'glass\n' > "$trial/text" \
+    && openssl genpkey -algorithm ed25519 -out "$trial/key" > /dev/null 2>&1 \
+    && openssl pkey -in "$trial/key" -pubout -out "$trial/pub" > /dev/null 2>&1 \
+    && openssl pkeyutl -sign -inkey "$trial/key" -rawin -in "$trial/text" -out "$trial/sig" > /dev/null 2>&1 \
+    && openssl pkeyutl -verify -pubin -inkey "$trial/pub" -rawin -in "$trial/text" -sigfile "$trial/sig" > /dev/null 2>&1; then
+    CAN_CHECK=yes
+  fi
+  rm -f "$trial/text" "$trial/key" "$trial/pub" "$trial/sig"
+  rmdir "$trial" 2> /dev/null || true
+  [[ -n "$CAN_CHECK" ]] || {
+    echo "fetch-components: this machine's openssl ($(openssl version 2> /dev/null | cut -d' ' -f1-2)) cannot check the signature a component carries (OpenSSL 3.0 and later can); nothing was fetched, and nothing says a component is not signed" >&2
+    exit 1
+  }
+}
+
 one() {
   local lock=$1 name version repository base dir arch top
   name=$(sed -n 's/^NAME=//p' "$lock")
@@ -43,6 +68,7 @@ one() {
     echo "fetch-components: $name $version is here already"
     return 0
   fi
+  openssl_checks
   rm -rf "$dir" && mkdir -p "$dir/download"
   echo "fetch-components: $name $version from $base"
   fetch "$base/SHA256SUMS" "$dir/download/SHA256SUMS"

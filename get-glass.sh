@@ -22,6 +22,18 @@
 #
 # With --check the zip is verified and nothing is installed.
 #
+# Glass runs on Volumio 4. The script asks the player which Volumio it runs
+# before anything is downloaded and stops there on another, saying which.
+# Whatever stops it, it says the cause it found: a player's openssl that
+# cannot make the check and a place too full to unpack the zip are told
+# apart from a zip that is not the release as published.
+#
+# The zip is unpacked for the check on the player's storage
+# (/data/glass-installer), as the player's plugin manager unpacks one: /tmp
+# is the player's memory, and holds the zip alone, where the plugin manager
+# takes it from. What the script puts on the player for the check is removed
+# when it ends, also when it is cut off.
+#
 # And on a player that has Glass, the way back to the stable release when
 # its manager does not come up to do it (the System tab's "Back to the
 # stable release" is the same act, with its questions):
@@ -76,6 +88,7 @@ PLUGIN=/data/plugins/user_interface/glass
 SETTINGS=/data/configuration/user_interface/glass/config.json
 BACKUPS=/data/INTERNAL/glass/backups
 DROP=/tmp/plugins
+STAGE=/data/glass-installer
 NODE=/usr/bin/node
 SOCKET_CLIENT=/volumio/node_modules/socket.io-client
 PLUGINS_JSON=/data/configuration/plugins.json
@@ -83,6 +96,8 @@ PLUGINS_JSON=/data/configuration/plugins.json
 say() { printf '%s\n' "$*"; }
 warn() { printf 'get-glass: %s\n' "$*" >&2; }
 fail() { warn "$*"; exit 1; }
+# The room left where a folder lies, in KB.
+room_in() { df -Pk "$1" 2>/dev/null | awk 'NR == 2 { print $4 }'; }
 
 # The "version" a package.json names, by its text alone.
 version_in() {
@@ -98,9 +113,51 @@ plugin_enabled() {
 
 [ "$(id -un)" = volumio ] || fail "run this as the volumio user on the player"
 [ -d /volumio ] && [ -x "$NODE" ] && [ -d "$SOCKET_CLIENT" ] || fail "this is not a Volumio player"
-for tool in miniunzip openssl sha256sum find sort; do
+
+# Which Volumio this is, by the system's own word: VERSION_CODENAME in
+# /etc/os-release, which Volumio's plugin manager reads for the same
+# question. Glass runs where its package says it does (volumio_info.os in
+# plugin/package.json): RUNS_ON is that list, held to it by scripts/check.sh,
+# and RUNS_ON_SAID its name for a person. Asked before anything is
+# downloaded, so a player of another Volumio is told so and nothing else.
+RUNS_ON="bookworm"
+RUNS_ON_SAID="Volumio 4 (Debian bookworm)"
+os_word() {
+  sed -n "s/^$1=//p" /etc/os-release 2>/dev/null | head -n 1 | tr -d '" \t\r'
+}
+SYSTEM=$(os_word VERSION_CODENAME)
+THIS=$(os_word VOLUMIO_VERSION)
+case " $RUNS_ON " in
+  *" ${SYSTEM:-unnamed} "*) ;;
+  *)
+    ON="Debian $SYSTEM"
+    [ -n "$SYSTEM" ] || ON="a system that does not name its Debian release"
+    fail "this player runs Volumio ${THIS:-of a version it does not name} on $ON; Glass runs on $RUNS_ON_SAID. Nothing was downloaded and nothing was changed"
+    ;;
+esac
+
+for tool in miniunzip openssl sha256sum find sort awk df; do
   command -v "$tool" >/dev/null 2>&1 || fail "$tool is needed and the player does not have it"
 done
+
+# The player's openssl must be able to make the check every release is held
+# to: an Ed25519 signature over the file as it is, which OpenSSL has from
+# 3.0. Tried here on a key and a text made for it, so that a check openssl
+# cannot make is never taken for a signature that does not hold.
+openssl_checks() {
+  trial=$(mktemp -d) || fail "no temporary folder could be made"
+  can=no
+  printf 'glass\n' > "$trial/text" &&
+    openssl genpkey -algorithm ed25519 -out "$trial/key" >/dev/null 2>&1 &&
+    openssl pkey -in "$trial/key" -pubout -out "$trial/pub" >/dev/null 2>&1 &&
+    openssl pkeyutl -sign -inkey "$trial/key" -rawin -in "$trial/text" -out "$trial/sig" >/dev/null 2>&1 &&
+    openssl pkeyutl -verify -pubin -inkey "$trial/pub" -rawin -in "$trial/text" -sigfile "$trial/sig" >/dev/null 2>&1 &&
+    can=yes
+  rm -f "$trial/text" "$trial/key" "$trial/pub" "$trial/sig"
+  rmdir "$trial" 2>/dev/null || true
+  [ "$can" = yes ]
+}
+openssl_checks || fail "the player's openssl ($(openssl version 2>/dev/null | cut -d' ' -f1-2)) cannot check the signature a release carries (OpenSSL 3.0 and later can). Nothing was downloaded, and nothing says a release is bad"
 [ -n "$GIVEN" ] || command -v curl >/dev/null 2>&1 || fail "curl is needed"
 [ -z "$GIVEN" ] || [ -f "$GIVEN" ] || fail "$GIVEN is not a file"
 [ -z "$GIVEN" ] || [ -z "$WANTED" ] || fail "--zip installs the version the zip holds; it takes no version"
@@ -116,14 +173,58 @@ if [ -z "$HERE" ] && [ "$CHECK" = no ] && plugin_enabled peppy_screensaver; then
   fail "PeppyMeter Screensaver is enabled; disable it under Plugins, then run this again. Glass takes its themes and settings over"
 fi
 
-# The zip unpacked into a folder of its own, by the player's miniunzip;
-# the folder is removed when the script ends.
+# What the script puts on the player to check a release is removed when it
+# ends, however it ends: the unpacked zip, the zip it put into the drop
+# folder, and the drop folder where the script made it and nothing else lies
+# in it. A run that is cut off (the terminal closed, Ctrl-C, a kill) ends
+# through here too.
 UNPACKED=
-cleanup() { [ -z "$UNPACKED" ] || rm -rf "$UNPACKED"; }
+DROPPED=
+DROP_MADE=no
+cleanup() {
+  [ -z "$UNPACKED" ] || rm -rf "$UNPACKED"
+  [ -z "$DROPPED" ] || rm -f "$DROPPED"
+  [ "$DROP_MADE" = no ] || rmdir "$DROP" 2>/dev/null || true
+}
 trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+drop_folder() {
+  [ ! -d "$DROP" ] || return 0
+  mkdir -p "$DROP" || fail "$DROP could not be made"
+  DROP_MADE=yes
+}
+
+# The zip unpacked by the player's miniunzip into the script's own folder on
+# the player's storage; one a run that was cut off left there is cleared
+# first. A file miniunzip cannot read as a zip is refused before the folder
+# is made. miniunzip returns success where the place it writes to is full, so the
+# bytes that came out are held to the bytes the zip lists (its listing's
+# Length column): 1 for a file miniunzip cannot read as a zip, 3 for a zip
+# that did not come out whole. A listing that cannot be summed refuses
+# nothing.
+WANT_BYTES=0
+HAVE_BYTES=0
 unpack_zip() {
-  UNPACKED=$(mktemp -d) || fail "no temporary folder could be made"
+  listing=$(miniunzip -l "$1" 2>/dev/null) || return 1
+  rm -rf "$STAGE" 2>/dev/null || true
+  mkdir "$STAGE" 2>/dev/null || fail "$STAGE could not be made to unpack the zip in; nothing says the zip is bad"
+  UNPACKED=$STAGE
   miniunzip -o "$1" -d "$UNPACKED" >/dev/null 2>&1 || return 1
+  WANT_BYTES=$(printf '%s\n' "$listing" | awk '$1 ~ /^[0-9]+$/ && $5 ~ /^[0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/ { n += $1 } END { printf "%.0f", n }')
+  HAVE_BYTES=$(find "$UNPACKED" -type f -printf '%s\n' | awk '{ n += $1 } END { printf "%.0f", n }')
+  if [ "${WANT_BYTES:-0}" -gt 0 ] && [ "${HAVE_BYTES:-0}" -lt "$WANT_BYTES" ]; then
+    return 3
+  fi
+}
+# Why a zip was not unpacked, in words: the place's fault or the zip's.
+not_unpacked() {
+  if [ "$1" -eq 3 ]; then
+    place=$(dirname "$UNPACKED")
+    printf '%s did not come out whole: %s of its %s bytes were unpacked in %s, which has %s KB left. The zip needs that room there; nothing says it is bad' \
+      "$2" "$HAVE_BYTES" "$WANT_BYTES" "$place" "$(room_in "$place")"
+  else
+    printf '%s is not a zip that miniunzip can open' "$2"
+  fi
 }
 
 # The unpacked zip held to the signature it carries inside. Prints the
@@ -137,8 +238,11 @@ verify_unpacked() {
   if [ ! -f "$dir/MANIFEST" ] || [ ! -f "$dir/MANIFEST.sig" ]; then
     warn "the zip carries half a signature; it is not the release as published"; return 1
   fi
-  keyfile=$(mktemp) || return 1
-  printf '%s\n' "$PUBKEY" > "$keyfile"
+  keyfile=$(mktemp) || { warn "no temporary file could be made for the check; nothing says the zip is bad"; return 1; }
+  if ! printf '%s\n' "$PUBKEY" > "$keyfile"; then
+    rm -f "$keyfile"
+    warn "the release's key could not be written for the check; nothing says the zip is bad"; return 1
+  fi
   if ! openssl pkeyutl -verify -pubin -inkey "$keyfile" -rawin -in "$dir/MANIFEST" -sigfile "$dir/MANIFEST.sig" >/dev/null 2>&1; then
     rm -f "$keyfile"
     warn "the zip's signature does not verify; it is not the release as published"; return 1
@@ -148,6 +252,9 @@ verify_unpacked() {
   # sha256sum's own format.
   if ! (cd "$dir" && sha256sum -c --quiet --strict MANIFEST >/dev/null 2>&1); then
     bad=$(cd "$dir" && sha256sum -c --quiet --strict MANIFEST 2>/dev/null | head -n 1 | sed 's/: FAILED.*$//')
+    if [ -n "$bad" ] && [ ! -e "$dir/$bad" ]; then
+      warn "the zip lacks $bad, which its signed manifest names"; return 1
+    fi
     warn "${bad:-a file} does not match the zip's signed manifest"; return 1
   fi
   # And nothing the manifest does not name.
@@ -160,16 +267,17 @@ verify_unpacked() {
   printf '%s %s\n' "$(version_in "$dir/package.json")" "$(printf '%s\n' "$listed" | wc -l | tr -d ' ')"
 }
 
-# The release: the zip given, the latest, or the one asked for.
+# The release: the zip given, the latest, or the one asked for. A zip that
+# is downloaded goes into the drop folder; a zip given is read where it lies.
 ASKED=$WANTED
-mkdir -p "$DROP"
 if [ -n "$GIVEN" ]; then
-  unpack_zip "$GIVEN" || fail "$GIVEN is not a zip that miniunzip can open"
+  UNPACK=0
+  unpack_zip "$GIVEN" || UNPACK=$?
+  [ "$UNPACK" -eq 0 ] || fail "$(not_unpacked "$UNPACK" "$GIVEN")"
   WANTED=$(version_in "$UNPACKED/package.json")
   [ -n "$WANTED" ] || fail "$GIVEN is not a Glass release zip (it holds no package.json with a version)"
   ZIP="glass-$WANTED.zip"
   say "Taking $GIVEN, Glass $WANTED"
-  cp "$GIVEN" "$DROP/$ZIP" || fail "$GIVEN could not be copied to $DROP"
 else
   if [ -z "$WANTED" ]; then
     say "Looking up the latest release of Glass"
@@ -180,8 +288,16 @@ else
   ZIP="glass-$WANTED.zip"
   URL="https://github.com/$REPO/releases/download/v$WANTED/$ZIP"
   say "Downloading $ZIP"
-  curl -fL --progress-bar -o "$DROP/$ZIP" "$URL" || fail "$URL could not be downloaded"
-  unpack_zip "$DROP/$ZIP" || { rm -f "$DROP/$ZIP"; fail "$ZIP is not a zip that miniunzip can open"; }
+  drop_folder
+  DROPPED=$DROP/$ZIP
+  # curl returns 23 where it could not write what it received.
+  GOT=0
+  curl -fL --progress-bar -o "$DROPPED" "$URL" || GOT=$?
+  [ "$GOT" -ne 23 ] || fail "$ZIP could not be written to $DROP, which has $(room_in "$DROP") KB left; nothing says the release is bad"
+  [ "$GOT" -eq 0 ] || fail "$URL could not be downloaded"
+  UNPACK=0
+  unpack_zip "$DROPPED" || UNPACK=$?
+  [ "$UNPACK" -eq 0 ] || fail "$(not_unpacked "$UNPACK" "$ZIP")"
 fi
 
 # Held to the signature inside before anything else happens with it.
@@ -195,14 +311,12 @@ elif [ "$VSTATUS" -eq 2 ]; then
   # its version goes in, and said so; anything else is not as published.
   case "$ASKED" in
     0.[0-8].*|0.9.[0-9]|0.9.1[0-9]|0.9.2[0-2]) say "Warning: Glass $WANTED was published before releases were signed; nothing can verify it" ;;
-    *) rm -f "$DROP/$ZIP"; fail "the zip carries no signature inside; every release from 0.9.23 on does, so it is not the release as published" ;;
+    *) fail "the zip carries no signature inside; every release from 0.9.23 on does, so it is not the release as published" ;;
   esac
 else
-  rm -f "$DROP/$ZIP"
   fail "nothing was installed"
 fi
 if [ "$CHECK" = yes ]; then
-  rm -f "$DROP/$ZIP"
   say "Nothing installed (--check)."
   exit 0
 fi
@@ -263,6 +377,13 @@ HOW=installPlugin
 if [ "$STABLE" = yes ] && [ "$HERE" = "$WANTED" ]; then
   say "Glass $HERE is the stable release: only the settings go back"
   HOW=
+fi
+# A zip that was given goes into the drop folder now, verified, and only
+# where the plugin manager is asked; one that lies there already stays.
+if [ -n "$HOW" ] && [ -n "$GIVEN" ] && [ ! "$GIVEN" -ef "$DROP/$ZIP" ]; then
+  drop_folder
+  DROPPED=$DROP/$ZIP
+  cp "$GIVEN" "$DROPPED" || fail "$GIVEN could not be copied to $DROP, which has $(room_in "$DROP") KB left; nothing was installed"
 fi
 [ -z "$HOW" ] || say "Handing $ZIP to the player's plugin manager"
 [ -z "$HOW" ] || "$NODE" - "$ZIP" "$HOW" <<'JS'

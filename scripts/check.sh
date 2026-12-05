@@ -206,6 +206,16 @@ if ! grep -qF "$(sed -n '2p' keys/release-signing.pub)" get-glass.sh; then
   exit 1
 fi
 
+# The install script stops, before any download, on a player whose system
+# the plugin's package does not name (volumio_info.os): its list is the
+# package's, or the two disagree on where Glass runs.
+runs_on=$(sed -n 's/^RUNS_ON="\(.*\)"$/\1/p' get-glass.sh)
+declared=$(tr -d ' \n\t\r' < plugin/package.json | sed -n 's/.*"os":\[\([^]]*\)\].*/\1/p' | tr -d '"' | tr ',' ' ')
+if [ -z "$runs_on" ] || [ "$runs_on" != "$declared" ]; then
+  echo "check: get-glass.sh runs on '$runs_on' and plugin/package.json declares '$declared'" >&2
+  exit 1
+fi
+
 # No trace print left in the source: a line printed to find a fault once
 # ships to every player's journal at every event it marks (0.9.27 left two
 # at the persist event, found in 0.9.39). A print that names itself a trace
