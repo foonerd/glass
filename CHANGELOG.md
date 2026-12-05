@@ -2,6 +2,22 @@
 
 All notable changes to Glass are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.74] - 2026-12-05
+
+### Fixed
+
+- **The one-line installer told a player that is not Volumio 4 that the release was bad.** Reported on GitHub: on Volumio 3 it downloaded the release and then said "the zip's signature does not verify; it is not the release as published", of a release that was as published. That player's OpenSSL (1.1.1) cannot make the check at all, and the installer took its refusal for a signature that does not hold. The installer now asks the player which Volumio it runs before anything is downloaded and stops there on another than Volumio 4, saying which: "this player runs Volumio 3.x on Debian buster; Glass runs on Volumio 4 (Debian bookworm). Nothing was downloaded and nothing was changed". It reads the system's own word, the one Volumio's plugin manager reads for the same question, and holds it to what the plugin's package declares.
+- **An openssl that cannot check is told apart from a signature that does not hold.** The installer first tries the check on a key and a text of its own. Where the player's openssl cannot make it, the installer says so with the version found, downloads nothing, and says that nothing is known against any release. The build's fetch of its components tries its machine's openssl the same way.
+- **A release that did not fit where the installer unpacked it was called "not a Glass release zip".** The player's unpacker returns success where the place it writes to is full. The installer now counts what came out against what the zip lists, and says how much came out, how much room is left there, and that nothing says the zip is bad.
+- **The installer unpacked the release in the player's memory.** `/tmp` on a player is its memory, half of it at the most. The installer kept there the zip, the release unpacked beside it, and at the hand-over the plugin manager's own copy of the zip: about 280 MB at the most, where a player with 512 MB of memory has no more than 256 MB of `/tmp`. The release is now unpacked for the check on the player's storage, in `/data/glass-installer`, as the player's plugin manager unpacks one, and `/tmp` holds the zip alone: about 143 MB at the most. A zip given with `--zip` is read where it lies and goes into the drop folder only once it is verified, and only for an install. Measured in a replay of the install; not run on a player with 512 MB.
+- **An install that was cut off left the release in the player's memory until a restart.** Ctrl-C, a closed terminal or a kill ended the script without its clean-up, and the zip and the unpacked release stayed in `/tmp`. What the script puts on the player for the check is now removed however it ends, a zip in the drop folder after a refusal included. A folder that a run without power left on the storage is cleared by the next run.
+- **A download or a copy that finds `/tmp` full says so**, with the room left, and says that nothing is known against the release.
+- **A zip that lacks a file its manifest names is told so**, as the Manager tells it; the installer said that the file "does not match".
+
+### Diagnostics
+
+None in the Manager: the installer runs before Glass is on the player, so Find a problem and the sheet have nothing to read. Each of the installer's refusals names its cause in its own sentence, and Troubleshooting's Installing table has a row for each new one and for the folder a run without power leaves.
+
 ## [0.11.73] - 2026-12-05
 
 ### Fixed
