@@ -2,6 +2,20 @@
 
 All notable changes to Glass are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.73] - 2026-12-05
+
+### Fixed
+
+- **On Android a themes folder could not be chosen while the app lacked access to the device's files, and the page did not say why.** Reported on the forum: "Read the folder" answered "Permission denied", and Apply then refused with "the theme is a folder name under the themes folder", which named the wrong fault. The app asked Android for the access in one place alone, at its own start with a folder theme already set, so a remote on the player's theme or on an own theme had no way from its page into a folder's. Android's own question now comes whenever the folder is read at the user's word and the access is missing: from the page (the folder's way chosen, another folder named, "Read the folder"), from the Themes gallery opened on the folder or turned to Folder, and once at the app's start as before. Asked from the page in a browser on the same device, it comes when Glass is in front again: Android opens no screen for an app behind another. Where the storage permission was refused for good Android asks nothing, and the app's own screen in Android's settings opens instead.
+- **Android 10 never read a folder under Download, whatever was allowed.** That Android keeps other apps' files from an app that holds the storage permission unless the app asks for the storage of before, and the app did not. It does now (`requestLegacyExternalStorage`): installed over the app before it, it reads the folder with the permission it already has. From Android 11 the access is "All files access", as it was.
+- **The page says what stands in the way and what to do.** Beside "Read the folder": the system's own words, that Android has not given the app access to the device's files, that its question opens on the device, and to read the folder again after it. The app knows whether it has the access from Android itself, no longer from a read that failed.
+- **No setting could be applied from a remote's page while its theme's list could not be read**, on any system. With an own theme and the player off, or a folder theme and its folder away, Apply sent an empty theme and the remote refused the whole change, whatever had been changed. Where a folder's themes were listed and their texts could not be read, an Apply emptied a saved list of meters without a word. A saved theme now stays the page's choice, marked in its list, and Apply leaves it and its meters as they are. A way with no theme to send is not applied, and the page says what is missing: "No theme is chosen", with the reason. The remote's own refusal of a folder theme with no name says the same.
+- **Another folder named and Apply pressed at once saved the new folder with a theme of the folder before.** The page reads the folder when the folder's way is chosen and when another folder is named, Apply waits for a read in flight, and a theme saved from one folder is not carried to another.
+
+### Diagnostics
+
+These are for a remote: its Status panel has a new row, "Themes folder", how the folder's last read went, whoever read it, the page, the gallery or the display's start; its Prerequisites names the Android's API level and whether the app has access to the device's files; its report carries both. Troubleshooting has the rows for Android's access, for Android 10, and for "No theme is chosen". Find a problem and the player's sheet are as they were.
+
 ## [0.11.72] - 2026-12-04
 
 ### Added
