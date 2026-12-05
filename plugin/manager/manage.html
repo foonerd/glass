@@ -3308,10 +3308,12 @@
         }
         return parts.join(' · ');
       }
-      function loadStatus() {
+      function loadStatus(whole) {
         // The screen's facts cost a probe of the player, so they are read only
-        // for the sheet on show; the sheet stands without them if they fail.
-        var onShow = $('view-status').classList.contains('active');
+        // for the sheet on show and for a report (whole), which holds the
+        // sheet whatever tab is on show when its log has been sent; the sheet
+        // stands without them if they fail.
+        var onShow = whole === true || $('view-status').classList.contains('active');
         var screenRead = onShow ? api('GET', '/api/screen').catch(function () { return null; }) : Promise.resolve(null);
         return Promise.all([api('GET', '/api/status'), screenRead]).then(function (both) {
           var s = both[0];
@@ -3427,16 +3429,20 @@
           ];
           var html = '';
           var text = [(s.hostname || '') + ' · Glass ' + s.version];
+          // The rows by their keys too, for the boxes of a new issue's form.
+          var rows = {};
           sections.forEach(function (section) {
             html += '<tr class="section"><td colspan="2">' + esc(t(section[0])) + '</td></tr>';
             text.push('', t(section[0]));
             section[1].forEach(function (r) {
               html += '<tr><td>' + esc(t(r[0])) + '</td><td>' + esc(r[1]) + '</td></tr>';
               text.push('  ' + t(r[0]) + ': ' + String(r[1]).replace(/\n/g, '\n    '));
+              rows[r[0]] = String(r[1]);
             });
           });
           $('st-table').innerHTML = html;
           state.statusText = text.join('\n') + '\n';
+          state.statusRows = rows;
           $('btn-status-reveal').textContent = reveal ? t('MANAGER_ST_HIDE') : t('MANAGER_ST_REVEAL');
         }).catch(function (e) { toast(errorText(e), 'error'); });
       }
@@ -3469,8 +3475,31 @@
       // report can follow: Glass logs in full while the problem is reproduced,
       // the player's system log goes out through Volumio's own submitter, and
       // the report, the user's words, the findings, the sheet and the log's
-      // link, is copied for the forum or opened as a GitHub issue.
-      var ISSUES = 'https://github.com/foonerd/glass/issues/new';
+      // link, is copied for the forum or opened as a GitHub issue through the
+      // form a new issue is written through there, its boxes filled.
+      var REPOSITORY = 'foonerd/glass';
+      // What that form asks and this page knows, by the form's box ids: the
+      // two versions as numbers, the rest as the sheet's rows say it (the rows
+      // the form's own hints name). The source is the Player row while
+      // something plays or is paused. What was expected, the steps and the
+      // tick are the reporter's to give on GitHub.
+      function issueBoxes(r) {
+        var s = state.status || {};
+        var player = (s.sheet && s.sheet.player) || {};
+        var rows = state.statusRows || {};
+        var row = function (key) { return rows[key] && rows[key] !== '-' ? rows[key] : ''; };
+        var loaded = s.channel && s.channel.service && s.channel.status && s.channel.status !== 'stop';
+        return {
+          volumio: player.volumio || '',
+          glass: s.version || '',
+          device: [player.board || player.hardware || '', player.memory ? fmtBytes(player.memory.totalMb * 1048576) : ''].filter(Boolean).join(', '),
+          screen: [row('MANAGER_ST_SCREEN'), row('MANAGER_SCREEN_PANELS')].filter(Boolean).join('\n'),
+          theme: row('MANAGER_ST_THEME'),
+          source: loaded ? row('MANAGER_ST_PLAYER') : '',
+          profile: row('MANAGER_PERF_TITLE'),
+          log: (r.log && r.log.link) || ''
+        };
+      }
       function symptomTitle(id) { return t('MANAGER_DIAG_S_' + String(id).toUpperCase().replace(/-/g, '_')); }
       function findingText(x) {
         // A fill that is a key of the page's words (a place) is said in the page's language.
@@ -3556,7 +3585,7 @@
       // it stands now, the addresses and the forecast's place hidden unless
       // revealed. Its forms are GlassReport's (report.js, shared with the tests).
       function showReport(r) {
-        loadStatus().catch(function () { }).then(function () {
+        loadStatus(true).catch(function () { }).then(function () {
           var levels = r.levels || {};
           var head = [t('MANAGER_DIAG_R_TITLE') + ': ' + symptomTitle(r.symptom),
           t('MANAGER_DIAG_R_SAID') + ': ' + r.text,
@@ -3573,13 +3602,13 @@
           // The forum copy is the whole report where a post takes it, else cut
           // with a word on the file that holds the whole.
           $('btn-diag-forum').onclick = function () { copyFrom($('btn-diag-forum'), 'MANAGER_DIAG_COPY_FORUM', window.GlassReport.forForum(text, t('MANAGER_DIAG_FORUM_TRIMMED')).text); };
-          // An issue opens with the report in it where a link can carry it; the
-          // whole report is on the clipboard either way.
+          // An issue opens through GitHub's form with the boxes this page
+          // knows filled, the report in What happened where a link can carry
+          // it; the whole report is on the clipboard either way.
           $('btn-diag-issue').onclick = function () {
-            var title = symptomTitle(r.symptom) + ': ' + r.text.replace(/\s+/g, ' ').slice(0, 70);
-            var body = window.GlassReport.issueBody(head, made.rest, t('MANAGER_DIAG_ISSUE_PASTE'));
+            var title = window.GlassReport.issueTitle(symptomTitle(r.symptom), r.text);
             copyText(text, function () { });
-            window.open(ISSUES + '?title=' + encodeURIComponent(title) + '&body=' + encodeURIComponent(body), '_blank', 'noopener');
+            window.open(window.GlassReport.issueLink(REPOSITORY, title, issueBoxes(r), head, made.rest, t('MANAGER_DIAG_ISSUE_PASTE')), '_blank', 'noopener');
           };
           // The whole report as a file, for an attachment or a mail.
           $('btn-diag-download').onclick = function () {

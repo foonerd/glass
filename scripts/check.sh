@@ -216,6 +216,22 @@ if [ -z "$runs_on" ] || [ "$runs_on" != "$declared" ]; then
   exit 1
 fi
 
+# The report's link to a new GitHub issue fills the form's text boxes by
+# their ids: the boxes plugin/manager/report.js names are the form's inputs
+# and textareas in the form's order, its boxes of several lines the
+# textareas, and the file it names the form's own, or a report opens a form
+# with boxes it cannot fill.
+form=.github/ISSUE_TEMPLATE/report-a-problem.yml
+form_boxes() { awk -v want="$1" '/^  - type: /{ kind = $3 } /^    id: /{ if (kind ~ want) printf "%s ", $2 }' "$form" | sed 's/ $//'; }
+report_list() { sed -n "s/^  var $1 = \[\(.*\)\];\$/\1/p" plugin/manager/report.js | tr -d "'" | sed 's/, */ /g'; }
+report_boxes=$(report_list ISSUE_BOXES)
+report_areas=$(report_list ISSUE_AREAS)
+report_form=$(sed -n "s/^  var ISSUE_FORM = '\(.*\)';\$/\1/p" plugin/manager/report.js)
+if [ -z "$report_boxes" ] || [ "$report_boxes" != "$(form_boxes '^(input|textarea)$')" ] || [ "$report_areas" != "$(form_boxes '^textarea$')" ] || [ "$report_form" != "$(basename "$form")" ]; then
+  echo "check: plugin/manager/report.js fills '$report_boxes' (of several lines: '$report_areas') of '$report_form'; $form has the text boxes '$(form_boxes '^(input|textarea)$')' (of several lines: '$(form_boxes '^textarea$')')" >&2
+  exit 1
+fi
+
 # No trace print left in the source: a line printed to find a fault once
 # ships to every player's journal at every event it marks (0.9.27 left two
 # at the persist event, found in 0.9.39). A print that names itself a trace

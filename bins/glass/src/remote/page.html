@@ -530,12 +530,39 @@
     var post = window.GlassReport.forForum(report.text, '[The rest is left out for the forum post\'s size: the downloaded report has the whole.]');
     copyText(post.text);
   };
+  // What the form of a new issue asks and this remote knows, by the form's
+  // box ids: its own program, machine and screens, and the player's side as
+  // far as the player's Manager answered. The log's link, what was expected,
+  // the steps and the tick are the reporter's to give on GitHub.
+  function issueBoxes(b) {
+    var product = (b.remote && b.remote.product) || {};
+    var p = b.prerequisites || {}; var st = b.status || {};
+    var s = (b.player && b.player.status) || null;
+    var sheet = (s && s.sheet && s.sheet.player) || {};
+    var here = product.name ? product.name + ' ' + product.version : 'Glass ' + ((b.remote && b.remote.release) || p.version || '?');
+    var machine = [p.os, p.system, p.arch].filter(Boolean).join(' ');
+    var board = [sheet.board || sheet.hardware || '', sheet.memory ? fmtBytes(sheet.memory.totalMb * 1048576) : ''].filter(Boolean).join(', ');
+    var screens = (st.monitors || []).map(function (m) { return (m.index + 1) + ': ' + m.name + ' ' + m.width + 'x' + m.height; }).join(' · ');
+    var perf = s && s.performance;
+    var playing = s && s.channel && s.channel.service && s.channel.status && s.channel.status !== 'stop';
+    var boxes = {
+      volumio: sheet.volumio || '',
+      glass: here + ' on the remote display' + (s && s.version ? ' · Glass ' + s.version + ' on the player' : ''),
+      device: 'remote display: ' + (machine || '?') + (board ? ' · player: ' + board : ''),
+      screen: screens ? 'the remote display\'s: ' + screens : '',
+      theme: s ? (s.activeTheme || '') + (s.themeSize ? ' · ' + s.themeSize : '') + (s.showing && s.showing.meter ? ' · now ' + s.showing.meter : '') : '',
+      source: playing ? s.channel.status + ' · ' + s.channel.service : '',
+      profile: perf && perf.values ? (perf.profile || 'custom') + ' · ' + perf.values.frameRate + ' fps' : ''
+    };
+    Object.keys(boxes).forEach(function (id) { boxes[id] = hideAddresses(boxes[id]); });
+    return boxes;
+  }
   $('btn-report-issue').onclick = function () {
     var product = (report.bundle && report.bundle.remote && report.bundle.remote.product) || {};
     var repository = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(product.repository || '') ? product.repository : 'foonerd/glass';
-    var title = 'Remote: ' + ($('report-said').value.trim() || 'a problem on a remote display').replace(/\s+/g, ' ').slice(0, 70);
-    var body = window.GlassReport.issueBody(report.head.map(hideAddresses), hideAddresses(report.rest), 'The full report is on your clipboard: paste it here.');
-    copyText(report.text).then(function () { window.open('https://github.com/' + repository + '/issues/new?title=' + encodeURIComponent(title) + '&body=' + encodeURIComponent(body), '_blank', 'noopener'); });
+    var title = window.GlassReport.issueTitle('Remote', $('report-said').value.trim() || 'a problem on a remote display');
+    var link = window.GlassReport.issueLink(repository, title, issueBoxes(report.bundle || {}), report.head.map(hideAddresses), hideAddresses(report.rest), 'The full report is on your clipboard: paste it here.');
+    copyText(report.text).then(function () { window.open(link, '_blank', 'noopener'); });
   };
   // The file: the report, and under it the player's sheet whole as its Manager answered it.
   $('btn-report-download').onclick = function () {
