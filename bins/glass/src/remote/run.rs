@@ -1464,19 +1464,23 @@ pub fn remote_main(
                 }
                 let text = templates.join(folder).join("meters.txt");
                 if let Err(e) = std::fs::read_to_string(&text) {
+                    // The display's own read: where access to the device's
+                    // files is the matter, the system is asked once per
+                    // start of the program, and the text is looked at
+                    // again with every status until it can be read.
+                    let access = app.folder_file_unread(&text, &e, super::Reader::Start);
                     logline::say!(
                         Warn,
                         "remotes",
                         "the theme's text cannot be read: {}: {e}{}",
                         text.display(),
-                        if cfg!(target_os = "android") {
-                            "; the app needs access to the device's files, asked for now"
-                        } else {
-                            ""
+                        match &access {
+                            Some(access) if access.asked =>
+                                format!("; {}, asked for now", access.words),
+                            Some(access) => format!("; {}", access.words),
+                            None => String::new(),
                         }
                     );
-                    #[cfg(target_os = "android")]
-                    crate::android::ask_storage_access();
                     unread_text = Some(text);
                 }
                 (

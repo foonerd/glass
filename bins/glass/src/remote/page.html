@@ -137,7 +137,7 @@
       </div>
       <div id="local-block" class="full hidden">
         <div class="form">
-          <div class="full"><label>Themes folder on this machine</label><input type="text" id="local-dir" placeholder="/media/music/glass or \\player\Internal Storage\glass"><div class="help">Theme folders, or a templates folder with templates_spectrum beside it, as the player's own data folder is laid out. A network share is mounted first, or named by its UNC path on Windows. On Android the app needs access to the device's files to read a theme under Download: it asks for it (All files access) once a theme chosen here cannot be read, and the access can be given at any time in the system's settings for the app; the theme is read as soon as the access is there.</div></div>
+          <div class="full"><label>Themes folder on this machine</label><input type="text" id="local-dir" placeholder="/media/music/glass or \\player\Internal Storage\glass"><div class="help">Theme folders, or a templates folder with templates_spectrum beside it, as the player's own data folder is laid out. A network share is mounted first, or named by its UNC path on Windows. On Android the app needs access to the device's files to read a folder under Download: Android asks for it on the device when the folder is read from here (All files access from Android 11, the storage permission before it), and the access can be given at any time in the system's settings for the app; a theme chosen is shown as soon as the access is there.</div></div>
           <div class="full"><button class="small" id="btn-local-read">Read the folder</button> <span class="help" id="local-found"></span></div>
         </div>
       </div>
@@ -286,7 +286,7 @@
       e.code = 'unreached';
       if (state.restarting) { if (!state.following) { state.following = true; followRestart(); } } else if (!state.quit) { $('unreached').textContent = e.message; $('unreached').classList.remove('hidden'); }
       throw e;
-    }).then(function (res) { return res.json().catch(function () { return {}; }).then(function (data) { if (!res.ok) { var e = new Error(data.message || data.error || ('HTTP ' + res.status)); e.code = data.error; throw e; } return data; }); });
+    }).then(function (res) { return res.json().catch(function () { return {}; }).then(function (data) { if (!res.ok) { var e = new Error(data.message || data.error || ('HTTP ' + res.status)); e.code = data.error; e.data = data; throw e; } return data; }); });
   }
   function setDirty(on) { state.dirty = on; $('dirty').classList.toggle('hidden', !on); }
 
@@ -342,7 +342,7 @@
   };
   function sendArchive(file, switchKind) {
     return fetch('/api/upgrade/upload' + (switchKind ? '?switch=1' : ''), { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file })
-      .then(function (res) { return res.json().catch(function () { return {}; }).then(function (data) { if (!res.ok) { var e = new Error(data.message || data.error || ('HTTP ' + res.status)); e.code = data.error; throw e; } return data; }); });
+      .then(function (res) { return res.json().catch(function () { return {}; }).then(function (data) { if (!res.ok) { var e = new Error(data.message || data.error || ('HTTP ' + res.status)); e.code = data.error; e.data = data; throw e; } return data; }); });
   }
   $('btn-upload-install').onclick = function () {
     var file = $('upload-file').files[0];
@@ -431,11 +431,11 @@
     var p = s.prerequisites || {}; var st = s.status || {};
     var screens = (st.monitors || []).map(function (m) { return (m.index + 1) + ': ' + m.name + ' ' + m.width + 'x' + m.height; }).join(' · ');
     return [
-      ['program', (p.face ? p.face + ' on Glass ' : 'Glass ') + p.version + ' · ' + p.os + ' ' + p.arch + ' · ' + p.exe + (p.under_service ? ' · started by the user service' : ' · started by hand') + (p.previous_kept ? ' · the version before is kept beside it' : '') + (p.on_trial ? ' · an upgrade on trial' : '')],
+      ['program', (p.face ? p.face + ' on Glass ' : 'Glass ') + p.version + ' · ' + p.os + (p.system ? ' ' + p.system : '') + ' ' + p.arch + ' · ' + p.exe + (p.under_service ? ' · started by the user service' : ' · started by hand') + (p.previous_kept ? ' · the version before is kept beside it' : '') + (p.on_trial ? ' · an upgrade on trial' : '')],
       ['draws with', st.driver ? st.renderer + ' on ' + st.driver + (st.software ? ' · SOFTWARE: no graphics acceleration here; frames cost the processor' : ' · hardware') + (st.adapter ? ' · the desktop drawn by ' + st.adapter : '') : 'no window yet (headless, or not opened)'],
       ['screens', screens || 'none seen (headless, or no window yet)'],
       ['fonts', (p.fonts ? p.fonts[0] + ' of the plugin\'s · ' + p.fonts[1] + ' of the player\'s web fonts · ' + p.fonts[2] + ' uploaded' : '-') + ' · a theme\'s own fonts are in Assets'],
-      ['folders', 'configuration ' + p.config_path + ' · cache ' + p.cache_path + (p.cache_writable ? ' (writable' : ' (NOT WRITABLE') + (p.cache_free ? ', ' + fmtBytes(p.cache_free) + ' free)' : ')') + (p.home_path ? ' · this player\'s files under ' + p.home_path : '')]
+      ['folders', 'configuration ' + p.config_path + ' · cache ' + p.cache_path + (p.cache_writable ? ' (writable' : ' (NOT WRITABLE') + (p.cache_free ? ', ' + fmtBytes(p.cache_free) + ' free)' : ')') + (p.home_path ? ' · this player\'s files under ' + p.home_path : '') + (p.files_access ? ' · access to the device\'s files ' + (p.files_access === 'given' ? 'given' : 'NOT GIVEN: a themes folder under Download cannot be read') : '')]
     ];
   }
 
@@ -632,6 +632,7 @@
       ['Channel', st.connected ? 'connected' : 'not connected'],
       ['Frames', (st.rate ? 'drawn at ' + st.rate + ' a second · ' : '') + (st.frames_per_s ? 'received ' + st.frames_per_s.toFixed(0) + ' a second' : 'none') + (st.refused ? ' (' + st.refused + ' refused)' : '')],
       ['Theme', st.theme ? st.theme + (st.meter ? ' · ' + st.meter : '') : ''],
+      ['Themes folder', st.folder ? st.folder + ' · ' + new Date(st.folder_at * 1000).toLocaleTimeString() : (state.config && state.config.themes_dir ? state.config.themes_dir + ' · not read since this remote started' : 'none named')],
       ['Spectrum bars', st.bars || 'none measured yet'],
       ['Screen', st.screen && st.screen[0] ? st.screen[0] + 'x' + st.screen[1] : ''],
       ['On the screen', onScreenWords(st)]].concat(st.window ? [['Window', st.window]] : []).concat([
@@ -711,23 +712,56 @@
     return api('GET', '/api/player/themes').then(function (d) { state.themes = d.themes || []; renderOwn(); }).catch(function (e) { state.themes = []; renderOwn(); toast('The player\'s themes could not be read: ' + e.message, 'error'); }).then(function () { return local; });
   }
   // The themes under the folder on this machine, as the page names it.
-  function loadLocal(dir) {
-    if (!dir) { state.local = []; $('local-found').textContent = ''; renderOwn(); return Promise.resolve(); }
-    return api('GET', '/api/local/themes?dir=' + encodeURIComponent(dir)).then(function (d) {
-      state.local = d.themes || [];
-      var unread = state.local.filter(function (t) { return t.problem; }).length;
-      $('local-found').textContent = state.local.length + (state.local.length === 1 ? ' theme in ' : ' themes in ') + d.templates + (state.local.some(function (t) { return t.spectrum; }) ? ', spectrum twins in ' + d.spectrum : '') + (unread ? '; ' + unread + ' cannot be read: ' + state.local.filter(function (t) { return t.problem; })[0].problem : '');
+  // `act` says the user asked for the read (the button, the way or the
+  // folder chosen): then the remote asks the system for access to the
+  // device's files where the read fails for want of it. The page's own
+  // look as it loads asks nothing. The read in flight is kept, so Apply
+  // waits for it, and an answer a newer read has overtaken is let go.
+  function loadLocal(dir, act) {
+    var mine = state.localSerial = (state.localSerial || 0) + 1;
+    if (!dir) { state.local = []; state.localFault = ''; $('local-found').textContent = ''; renderOwn(); return state.reading = Promise.resolve(); }
+    return state.reading = api('GET', '/api/local/themes?dir=' + encodeURIComponent(dir) + (act ? '&act=1' : '')).then(function (d) {
+      if (mine !== state.localSerial) return;
+      state.local = d.themes || []; state.localFault = '';
+      var unread = state.local.filter(function (t) { return t.problem; });
+      $('local-found').textContent = state.local.length + (state.local.length === 1 ? ' theme in ' : ' themes in ') + d.templates + (state.local.some(function (t) { return t.spectrum; }) ? ', spectrum twins in ' + d.spectrum : '') + (unread.length ? '; ' + (unread.length === state.local.length ? (unread.length === 1 ? 'it cannot' : 'none of them can') + ' be read: ' : unread.length + ' cannot be read: ') + unread[0].problem + '.' : '') + accessWords(d.access);
       renderOwn();
-    }).catch(function (e) { state.local = []; $('local-found').textContent = 'Not read: ' + e.message; renderOwn(); });
+    }).catch(function (e) {
+      if (mine !== state.localSerial) return;
+      state.local = []; state.localFault = 'Not read: ' + e.message + '.' + accessWords(e.data && e.data.access);
+      $('local-found').textContent = state.localFault; renderOwn();
+    });
+  }
+  // What stands between the remote and the device's files, where the
+  // folder's read failed for it, and what to do: the fact is the remote's
+  // word, the way on from here the page's.
+  function accessWords(a) {
+    if (!a || !a.words) return '';
+    return ' ' + a.words + '. ' + (a.asked ? 'Its question opens on the device when Glass is in front there: allow it, then press Read the folder again.' : 'Press Read the folder, and it asks for it on the device.');
   }
   function themeMode() { return $('tmode-local').checked ? 'local' : ($('tmode-own').checked ? 'own' : 'follow'); }
   function themeList() { return themeMode() === 'local' ? (state.local || []) : state.themes; }
   function currentOwn() { var c = state.config; var p = c && c.active ? c.players[c.active] : null; return p && p.theme && (p.theme.mode === 'own' || p.theme.mode === 'local') ? p.theme : null; }
+  // The choice saved under the way the page shows, where there is one. A
+  // theme saved from a folder is a theme of the folder saved with it, not
+  // of another the page names since.
+  function savedChoice() {
+    var own = currentOwn(); if (!own || own.mode !== themeMode()) return null;
+    if (own.mode === 'local' && (state.config.themes_dir || '') !== $('local-dir').value.trim()) return null;
+    return own;
+  }
+  // The drop-down of themes for the way shown. A saved choice the list
+  // does not hold stays in it, marked: the list may not have been read
+  // (the player off, the folder kept from the remote), and Apply sends
+  // what the drop-down holds. What was picked under the other way is not
+  // carried over: the two lists are not the same themes.
   function renderOwn() {
-    var own = currentOwn(); var list = themeList();
-    var sel = $('own-theme'); var chosen = sel.value || (own && own.folder) || '';
-    sel.innerHTML = list.map(function (t) { return '<option value="' + esc(t.folder) + '">' + esc(t.folder) + (t.width ? ' (' + t.width + 'x' + t.height + ')' : '') + (t.active ? ' (on the player)' : '') + (t.problem ? ' (cannot be read)' : '') + '</option>'; }).join('');
-    if (chosen && list.some(function (t) { return t.folder === chosen; })) sel.value = chosen;
+    var saved = savedChoice(); var list = themeList(); var way = themeMode();
+    var sel = $('own-theme'); var chosen = (sel.getAttribute('data-way') === way && sel.value) || (saved && saved.folder) || '';
+    var options = list.map(function (t) { return '<option value="' + esc(t.folder) + '">' + esc(t.folder) + (t.width ? ' (' + t.width + 'x' + t.height + ')' : '') + (t.active ? ' (on the player)' : '') + (t.problem ? ' (cannot be read)' : '') + '</option>'; });
+    if (saved && saved.folder && !list.some(function (t) { return t.folder === saved.folder; })) options.push('<option value="' + esc(saved.folder) + '">' + esc(saved.folder) + ' (' + (list.length ? 'not in the list now' : 'the list was not read') + ')</option>');
+    sel.innerHTML = options.join(''); sel.setAttribute('data-way', way);
+    if (chosen && Array.prototype.some.call(sel.options, function (o) { return o.value === chosen; })) sel.value = chosen;
     renderNames();
   }
   function showThemeBlocks() {
@@ -748,7 +782,12 @@
     var t = themeList().find(function (x) { return x.folder === $('own-theme').value; });
     var own = currentOwn(); var picked = own && own.meter ? (own.meter.names || (own.meter.name ? [own.meter.name] : [])) : [];
     var single = $('own-select').value === 'single';
-    $('own-names').innerHTML = ((t && t.meters) || []).map(function (m) { return '<label class="switch"><input type="' + (single ? 'radio' : 'checkbox') + '" name="own-name" value="' + esc(m) + '"' + (picked.indexOf(m) !== -1 ? ' checked' : '') + '><span>' + esc(m) + '</span></label>'; }).join('');
+    // The saved theme's meters could not be read (its list was not, or
+    // its text is kept from the remote): the meters saved with it stand,
+    // so Apply sends them as they are.
+    var saved = savedChoice(); var meters = (t && t.meters) || [];
+    if (!meters.length && saved && saved.folder === $('own-theme').value) meters = picked;
+    $('own-names').innerHTML = meters.map(function (m) { return '<label class="switch"><input type="' + (single ? 'radio' : 'checkbox') + '" name="own-name" value="' + esc(m) + '"' + (picked.indexOf(m) !== -1 ? ' checked' : '') + '><span>' + esc(m) + '</span></label>'; }).join('');
     var mode = $('own-select').value;
     $('own-names-block').classList.toggle('hidden', mode === 'random');
     $('own-interval-block').classList.toggle('hidden', mode === 'single' || $('own-title').checked);
@@ -759,10 +798,20 @@
   $('own-title').onchange = function () { renderNames(); setDirty(true); };
   $('own-interval').onchange = function () { setDirty(true); };
   $('own-names').onchange = function () { setDirty(true); };
-  $('tmode-follow').onchange = $('tmode-own').onchange = $('tmode-local').onchange = function () { showThemeBlocks(); renderOwn(); setDirty(true); };
+  $('tmode-follow').onchange = $('tmode-own').onchange = $('tmode-local').onchange = function () { showThemeBlocks(); setDirty(true); if (themeMode() === 'local') loadLocal($('local-dir').value.trim(), true); else renderOwn(); };
   $('tmode-same').onchange = function () { setDirty(true); };
-  $('btn-local-read').onclick = function () { loadLocal($('local-dir').value.trim()); };
-  $('local-dir').onchange = function () { setDirty(true); };
+  $('btn-local-read').onclick = function () { loadLocal($('local-dir').value.trim(), true); };
+  // Another folder named: its themes are the list from here on, not the
+  // themes of the folder before.
+  $('local-dir').onchange = function () { setDirty(true); loadLocal($('local-dir').value.trim(), true); };
+  // Why Apply cannot take the theme as the form stands, or nothing: a
+  // way that takes a theme of a list, and no theme in it to send.
+  function themeFault() {
+    if (themeMode() === 'follow' || $('own-theme').value) return '';
+    if (themeMode() === 'own') return 'No theme is chosen: the player\'s themes could not be read.';
+    if (!$('local-dir').value.trim()) return 'No theme is chosen: no themes folder is named.';
+    return 'No theme is chosen. ' + (state.localFault || $('local-found').textContent || 'The folder was not read.');
+  }
 
   // ---- fill and gather ----
   function fill(c) {
@@ -871,8 +920,14 @@
     reader.readAsText(file);
   };
   $('btn-apply').onclick = function () {
-    var c = gather(); var portChanged = state.config && c.page_port !== state.config.page_port;
-    api('POST', '/api/config', c).then(function (d) { state.config = d.config; setDirty(false); toast(portChanged ? 'Applied. The page moves to port ' + c.page_port + ' when the remote starts again.' : 'Applied.'); fill(d.config); renderPlayers(d.config); }).catch(function (e) { toast(e.message, 'error'); });
+    // A folder's read in flight is waited for: the theme sent is one of
+    // the folder named, not of the list before.
+    Promise.resolve(state.reading).then(function () {
+      var fault = state.config && state.config.active ? themeFault() : '';
+      if (fault) { toast(fault, 'error'); return; }
+      var c = gather(); var portChanged = state.config && c.page_port !== state.config.page_port;
+      api('POST', '/api/config', c).then(function (d) { state.config = d.config; setDirty(false); toast(portChanged ? 'Applied. The page moves to port ' + c.page_port + ' when the remote starts again.' : 'Applied.'); fill(d.config); renderPlayers(d.config); }).catch(function (e) { toast(e.message, 'error'); });
+    });
   };
 
   // ---- Restart and Quit, for a panel with no keyboard ----

@@ -99,6 +99,76 @@ pub struct Status {
     /// why a remote with the extra on does not offer it; empty where the
     /// extra is off.
     pub player_page: String,
+    /// The themes folder of this machine as it was last read, in words:
+    /// where its themes were looked for and how many were found, or why
+    /// it could not be read, with what stands between this program and
+    /// the device's files where that is the matter; empty where none was
+    /// read since the start.
+    pub folder: String,
+    /// When that was, in seconds since 1970.
+    pub folder_at: u64,
+}
+
+/// Who reads the themes folder of this machine, which says whether the
+/// system is asked for access to the device's files where the read fails
+/// for want of it: for a user's own act (the page's button, a way or a
+/// folder chosen there, the face's gallery opened, turned or stepped)
+/// every time; for the display's own start once per start of the program,
+/// since a session starts again with every setting applied; for the page
+/// looking at its lists as it loads, never.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reader {
+    Act,
+    Start,
+    Look,
+}
+
+/// What stands between this program and the device's files, where a read
+/// of the themes folder failed for it: the fact in words, and whether the
+/// system was asked for the access with this read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct FilesAccess {
+    pub words: String,
+    pub asked: bool,
+}
+
+/// A read of the themes folder: its themes or why there are none, and the
+/// device's files where the access to them is the matter.
+pub struct FolderRead {
+    pub list: Result<Vec<config::LocalTheme>, config::Unread>,
+    pub access: Option<FilesAccess>,
+}
+
+/// The device's files and this program, where a read under the themes
+/// folder failed (`denied`: the system kept the file from it). On Android
+/// an app reads what other apps put under Download only with access to
+/// the device's files, which the app's activity knows exactly and tells:
+/// without it no failure under the folder says anything else, and Android
+/// is asked for it as the reader says. Elsewhere, and where the app has
+/// the access, the system's own words for the failure are all there is.
+#[cfg(target_os = "android")]
+fn files_access(denied: bool, reader: Reader) -> Option<FilesAccess> {
+    let lacking = match crate::android::storage_access() {
+        Some(given) => !given,
+        None => denied,
+    };
+    if !lacking {
+        return None;
+    }
+    let asked = match reader {
+        Reader::Act => crate::android::ask_storage_access(true),
+        Reader::Start => crate::android::ask_storage_access(false),
+        Reader::Look => false,
+    };
+    Some(FilesAccess {
+        words: "Android has not given this app access to the device's files".to_string(),
+        asked,
+    })
+}
+
+#[cfg(not(target_os = "android"))]
+fn files_access(_denied: bool, _reader: Reader) -> Option<FilesAccess> {
+    None
 }
 
 /// What this machine has for the display to run, for the page's
@@ -122,6 +192,37 @@ pub struct Prerequisites {
     pub cache_writable: bool,
     /// Free bytes where the cache is; 0 where the system does not say.
     pub cache_free: u64,
+    /// The system's version where the program knows it: Android's API
+    /// level, which says what access to the device's files is there.
+    pub system: String,
+    /// Whether the system has given this program access to the device's
+    /// files, where it is one that gives it, Android: "given", "not
+    /// given"; empty elsewhere.
+    pub files_access: String,
+}
+
+/// The system's version and the access to the device's files, where the
+/// system is Android and the app's activity has told them.
+#[cfg(target_os = "android")]
+fn system_and_files_access() -> (String, String) {
+    let api = crate::android::api_level();
+    (
+        if api > 0 {
+            format!("API {api}")
+        } else {
+            String::new()
+        },
+        match crate::android::storage_access() {
+            Some(true) => "given".to_string(),
+            Some(false) => "not given".to_string(),
+            None => String::new(),
+        },
+    )
+}
+
+#[cfg(not(target_os = "android"))]
+fn system_and_files_access() -> (String, String) {
+    (String::new(), String::new())
 }
 
 /// Whether a folder takes a file now, by writing and removing one.
@@ -421,6 +522,7 @@ impl RemoteApp {
             Some(name) => format!("{name}.prev"),
             None => "glass.prev".to_string(),
         });
+        let (system, files_access) = system_and_files_access();
         Prerequisites {
             version: env!("CARGO_PKG_VERSION").to_string(),
             arch: std::env::consts::ARCH.to_string(),
@@ -438,7 +540,74 @@ impl RemoteApp {
                 .unwrap_or_default(),
             cache_writable: self.cache.is_dir() && writable(&self.cache),
             cache_free: free_bytes(&self.cache),
+            system,
+            files_access,
         }
+    }
+
+    /// The themes of a folder on this machine: the one way the page, the
+    /// face's gallery and the display read it. What came of the read is
+    /// kept for the page's Status; where it failed for want of access to
+    /// the device's files, the system is asked for it as the reader says.
+    pub fn folder_themes(&self, dir: &str, reader: Reader) -> FolderRead {
+        let (templates, _) = config::local_roots(dir);
+        let list = config::local_themes(dir);
+        let (words, denied) = match &list {
+            Ok(themes) => {
+                let unread: Vec<_> = themes.iter().filter(|t| t.problem.is_some()).collect();
+                let count = format!(
+                    "{}: {} {}",
+                    templates.display(),
+                    themes.len(),
+                    if themes.len() == 1 { "theme" } else { "themes" }
+                );
+                match unread.first() {
+                    None => (count, None),
+                    Some(first) => (
+                        format!(
+                            "{count}, {} of them cannot be read: {}",
+                            unread.len(),
+                            first.problem.as_deref().unwrap_or_default()
+                        ),
+                        Some(unread.iter().any(|t| t.denied)),
+                    ),
+                }
+            }
+            Err(e) => (format!("not read: {e}"), Some(e.denied)),
+        };
+        let access = denied.and_then(|denied| files_access(denied, reader));
+        self.note_folder(words, access.as_ref());
+        FolderRead { list, access }
+    }
+
+    /// A file under the themes folder that could not be read outside a
+    /// read of the whole folder, as the chosen theme's text at the
+    /// display's start: kept for the page's Status, and the system asked
+    /// as the reader says where access to the device's files is the matter.
+    pub fn folder_file_unread(
+        &self,
+        file: &std::path::Path,
+        e: &std::io::Error,
+        reader: Reader,
+    ) -> Option<FilesAccess> {
+        let unread = config::Unread::of(file, e);
+        let access = files_access(unread.denied, reader);
+        self.note_folder(format!("not read: {unread}"), access.as_ref());
+        access
+    }
+
+    fn note_folder(&self, mut words: String, access: Option<&FilesAccess>) {
+        if let Some(access) = access {
+            words.push_str(". ");
+            words.push_str(&access.words);
+            if access.asked {
+                words.push_str(", and it was asked for it");
+            }
+        }
+        self.set_status(|s| {
+            s.folder = words;
+            s.folder_at = now_secs();
+        });
     }
 
     /// The player's beacon for the session on, said when a session starts.
@@ -1495,6 +1664,12 @@ fn handle(app: &Arc<RemoteApp>, mut request: Request) {
                 ),
             }
         }
+        // The themes of a folder on this machine. `act=1` says a user
+        // asked for the read (the button, a way or a folder chosen), which
+        // is when the system is asked for access to the device's files
+        // where the read fails for want of it; the page's own look at its
+        // lists as it loads asks nothing. `access` is in the answer, read
+        // or not, where that access is the matter.
         (Method::Get, "/api/local/themes") => {
             let dir = query(&url, "dir")
                 .filter(|d| !d.trim().is_empty())
@@ -1503,21 +1678,36 @@ fn handle(app: &Arc<RemoteApp>, mut request: Request) {
             if dir.trim().is_empty() {
                 return respond_error(request, 400, "no-folder", "no themes folder named");
             }
-            match config::local_themes(&dir) {
+            let reader = if query(&url, "act").as_deref() == Some("1") {
+                Reader::Act
+            } else {
+                Reader::Look
+            };
+            let read = app.folder_themes(&dir, reader);
+            match read.list {
                 Ok(themes) => {
                     let (templates, spectrum) = config::local_roots(&dir);
-                    respond_json(
-                        request,
-                        200,
-                        json!({
-                            "dir": dir,
-                            "templates": templates.to_string_lossy(),
-                            "spectrum": spectrum.to_string_lossy(),
-                            "themes": themes,
-                        }),
-                    );
+                    let mut answer = json!({
+                        "dir": dir,
+                        "templates": templates.to_string_lossy(),
+                        "spectrum": spectrum.to_string_lossy(),
+                        "themes": themes,
+                    });
+                    if let Some(access) = read.access {
+                        answer["access"] = json!(access);
+                    }
+                    respond_json(request, 200, answer);
                 }
-                Err(e) => respond_error(request, 400, "not-a-folder", e),
+                Err(e) => {
+                    let mut answer = json!({
+                        "error": if read.access.is_some() { "no-access" } else { "not-a-folder" },
+                        "message": e.text,
+                    });
+                    if let Some(access) = read.access {
+                        answer["access"] = json!(access);
+                    }
+                    respond_json(request, 400, answer);
+                }
             }
         }
         (Method::Get, "/api/player/themes") => {

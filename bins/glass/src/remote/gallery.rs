@@ -29,7 +29,7 @@ use intake::TapSource;
 use serde_json::Value;
 
 use super::config::{self, Kept, LocalTheme, MeterChoice, ThemeChoice};
-use super::RemoteApp;
+use super::{Reader, RemoteApp};
 
 /// Whose themes a word of the face's concerns on this remote.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -489,7 +489,7 @@ struct Read {
     folder: String,
     serial: u32,
     templates: PathBuf,
-    list: Result<Vec<LocalTheme>, String>,
+    list: Result<Vec<LocalTheme>, config::Unread>,
 }
 
 /// The last ask answered from the folder, kept to answer it again as its
@@ -609,7 +609,7 @@ impl Run {
                 true
             }
             Deed::AnswerFolder { folder, serial } => {
-                self.read(dir, folder, serial);
+                self.read(app, dir, folder, serial);
                 true
             }
             Deed::Step(step) => {
@@ -619,16 +619,20 @@ impl Run {
         }
     }
 
-    /// The folder read beside the frame loop: a share may be slow.
-    fn read(&mut self, dir: String, folder: String, serial: u32) {
+    /// The folder read beside the frame loop: a share may be slow. The
+    /// gallery opened on the folder is the user's act: where the read
+    /// fails for want of access to the device's files, the system is
+    /// asked for it.
+    fn read(&mut self, app: &Arc<RemoteApp>, dir: String, folder: String, serial: u32) {
         let (tx, rx) = mpsc::channel();
+        let app = app.clone();
         std::thread::spawn(move || {
             let (templates, _) = config::local_roots(&dir);
             let _ = tx.send(Read {
                 folder,
                 serial,
                 templates,
-                list: config::local_themes(&dir),
+                list: app.folder_themes(&dir, Reader::Act).list,
             });
         });
         // A newer ask stands in an older one's place; its read is let go.
@@ -656,12 +660,15 @@ impl Run {
                 ThemeChoice::Own { folder, .. } => (folder.clone(), player_folders(&manager)),
                 ThemeChoice::Local { folder, .. } => (
                     folder.clone(),
-                    config::local_themes(&dir).map(|list| {
-                        list.into_iter()
-                            .filter(|t| !t.meters.is_empty())
-                            .map(|t| t.folder)
-                            .collect()
-                    }),
+                    app.folder_themes(&dir, Reader::Act)
+                        .list
+                        .map(|list| {
+                            list.into_iter()
+                                .filter(|t| !t.meters.is_empty())
+                                .map(|t| t.folder)
+                                .collect()
+                        })
+                        .map_err(|e| e.text),
                 ),
             };
             match folders {
@@ -710,14 +717,18 @@ impl Run {
                 Whose::Folder if dir.is_empty() => {
                     Err("no themes folder is named in this remote's settings".to_string())
                 }
-                Whose::Folder => config::local_themes(&dir).map(|list| {
-                    let folders = list
-                        .into_iter()
-                        .filter(|t| !t.meters.is_empty())
-                        .map(|t| t.folder)
-                        .collect();
-                    (folders, String::new())
-                }),
+                Whose::Folder => app
+                    .folder_themes(&dir, Reader::Act)
+                    .list
+                    .map(|list| {
+                        let folders = list
+                            .into_iter()
+                            .filter(|t| !t.meters.is_empty())
+                            .map(|t| t.folder)
+                            .collect();
+                        (folders, String::new())
+                    })
+                    .map_err(|e| e.text),
             };
             match list {
                 Ok((folders, first)) => {
@@ -1660,6 +1671,7 @@ mod tests {
             width: None,
             height: None,
             problem: None,
+            denied: false,
         }
     }
 

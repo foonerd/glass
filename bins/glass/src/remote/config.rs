@@ -202,15 +202,41 @@ pub struct LocalTheme {
     /// without access to the device's files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
+    /// Whether that is the system keeping the file from this program.
+    #[serde(skip)]
+    pub denied: bool,
+}
+
+/// A themes folder on this machine that could not be read: the place with
+/// the system's words for it, and whether the system keeps the folder from
+/// this program, which is another matter than a folder that is not there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Unread {
+    pub text: String,
+    pub denied: bool,
+}
+
+impl Unread {
+    pub fn of(path: &Path, e: &std::io::Error) -> Self {
+        Unread {
+            text: format!("{}: {e}", path.display()),
+            denied: e.kind() == std::io::ErrorKind::PermissionDenied,
+        }
+    }
+}
+
+impl std::fmt::Display for Unread {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
 }
 
 /// The themes under a folder on this machine: every folder with a
 /// `meters.txt`, sorted by name, with the size a `WxH` at the front of the
 /// name says.
-pub fn local_themes(dir: &str) -> Result<Vec<LocalTheme>, String> {
+pub fn local_themes(dir: &str) -> Result<Vec<LocalTheme>, Unread> {
     let (templates, spectrum) = local_roots(dir);
-    let entries =
-        std::fs::read_dir(&templates).map_err(|e| format!("{}: {e}", templates.display()))?;
+    let entries = std::fs::read_dir(&templates).map_err(|e| Unread::of(&templates, &e))?;
     let mut themes = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
@@ -220,9 +246,13 @@ pub fn local_themes(dir: &str) -> Result<Vec<LocalTheme>, String> {
         if name.starts_with('.') || !path.join("meters.txt").is_file() {
             continue;
         }
-        let (text, problem) = match std::fs::read_to_string(path.join("meters.txt")) {
-            Ok(text) => (text, None),
-            Err(e) => (String::new(), Some(e.to_string())),
+        let (text, problem, denied) = match std::fs::read_to_string(path.join("meters.txt")) {
+            Ok(text) => (text, None, false),
+            Err(e) => (
+                String::new(),
+                Some(e.to_string()),
+                e.kind() == std::io::ErrorKind::PermissionDenied,
+            ),
         };
         let (width, height) = size_in_name(name);
         themes.push(LocalTheme {
@@ -232,6 +262,7 @@ pub fn local_themes(dir: &str) -> Result<Vec<LocalTheme>, String> {
             width,
             height,
             problem,
+            denied,
         });
     }
     themes.sort_by(|a, b| a.folder.cmp(&b.folder));
@@ -743,7 +774,12 @@ impl RemoteConfig {
                         "player {id} takes a theme from this machine, but no themes folder is set"
                     ));
                 }
-                if folder.trim().is_empty() || folder.contains(['/', '\\']) {
+                if folder.trim().is_empty() {
+                    return Err(format!(
+                        "player {id}: no theme is chosen from the themes folder"
+                    ));
+                }
+                if folder.contains(['/', '\\']) {
                     return Err(format!(
                         "player {id}: the theme is a folder name under the themes folder"
                     ));
@@ -1254,6 +1290,7 @@ mod local_tests {
                     width: Some(1280),
                     height: Some(720),
                     problem: None,
+                    denied: false,
                 },
                 LocalTheme {
                     folder: "plain".to_string(),
@@ -1262,6 +1299,7 @@ mod local_tests {
                     width: None,
                     height: None,
                     problem: None,
+                    denied: false,
                 },
             ]
         );
@@ -1294,7 +1332,69 @@ mod local_tests {
             folder: "../etc".to_string(),
             meter: MeterChoice::default(),
         };
-        assert!(config.check().is_err(), "a path is not a folder name");
+        assert_eq!(
+            config.check().unwrap_err(),
+            "player one: the theme is a folder name under the themes folder",
+            "a path is not a folder name"
+        );
+        // No theme chosen is its own fault, said as that: a list that
+        // could not be read leaves nothing to choose from.
+        config.players.get_mut("one").unwrap().theme = ThemeChoice::Local {
+            folder: " ".to_string(),
+            meter: MeterChoice::default(),
+        };
+        assert_eq!(
+            config.check().unwrap_err(),
+            "player one: no theme is chosen from the themes folder"
+        );
+    }
+
+    /// A folder the system keeps from this program is told from one that
+    /// is not there, and so is a theme whose text it keeps: what Android
+    /// does to an app without access to the device's files.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_kept_from_this_program_is_said_to_be_denied() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("glass-denied-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("templates/1280x720_a")).unwrap();
+        std::fs::create_dir_all(dir.join("templates/1280x720_b")).unwrap();
+        std::fs::write(dir.join("templates/1280x720_a/meters.txt"), "[one]\n").unwrap();
+        std::fs::write(dir.join("templates/1280x720_b/meters.txt"), "[two]\n").unwrap();
+        let text = dir.to_string_lossy().into_owned();
+        let mode = |path: &Path, bits: u32| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(bits)).unwrap();
+        };
+        let gone = local_themes("/nowhere/at/all").unwrap_err();
+        assert!(
+            !gone.denied && gone.text.starts_with("/nowhere/at/all: "),
+            "{gone:?}"
+        );
+        // The superuser reads whatever the modes say: nothing to tell there.
+        mode(&dir.join("templates/1280x720_b/meters.txt"), 0o000);
+        if std::fs::read(dir.join("templates/1280x720_b/meters.txt")).is_err() {
+            let themes = local_themes(&text).unwrap();
+            assert_eq!(themes.len(), 2);
+            assert!(themes[0].problem.is_none() && !themes[0].denied);
+            assert_eq!(themes[0].meters, vec!["one".to_string()]);
+            assert!(
+                themes[1].problem.is_some() && themes[1].denied,
+                "{themes:?}"
+            );
+            assert!(themes[1].meters.is_empty());
+            mode(&dir.join("templates"), 0o000);
+            let kept = local_themes(&dir.join("templates").to_string_lossy()).unwrap_err();
+            assert!(kept.denied, "{kept:?}");
+            assert!(
+                kept.text
+                    .starts_with(&*dir.join("templates").to_string_lossy()),
+                "{kept:?}"
+            );
+            mode(&dir.join("templates"), 0o755);
+        }
+        mode(&dir.join("templates/1280x720_b/meters.txt"), 0o644);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

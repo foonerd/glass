@@ -46,26 +46,66 @@ pub fn open_address(url: &str) -> Result<(), String> {
     })
 }
 
-/// The message to the app's activity that opens the system's screen where
-/// the app is given access to the device's files: `COMMAND_USER + 1` on
-/// the Java side (GlassActivity).
+/// The message to the app's activity that opens Android's own question
+/// or screen where the app is given access to the device's files:
+/// `COMMAND_USER + 1` on the Java side (GlassActivity).
 const ASK_STORAGE_ACCESS: u32 = 0x8001;
 static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// What the activity told of the access: 0 nothing yet, 1 given, 2 not.
+static ACCESS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// The API level of the Android this runs on, as the activity told it; 0 before.
+static API: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
-/// Ask the activity, once per start of the app, to open the system's
-/// screen that grants access to the device's files: Android lets an app
-/// read what other apps put under Download only with it, and a theme
-/// from a folder on the device lies there. The activity does nothing
-/// when the access is there already.
-pub fn ask_storage_access() {
-    if ASKED.swap(true, std::sync::atomic::Ordering::AcqRel) {
-        return;
+/// What the activity calls (`GlassActivity.storageAccess`) at its start,
+/// whenever the app comes to the front and with every answer to the
+/// permission's question: whether the app has access to the device's
+/// files, and the API level of the Android it runs on. Nothing of Java's
+/// is touched: the two values are all there is.
+#[no_mangle]
+pub extern "system" fn Java_io_github_foonerd_glass_GlassActivity_storageAccess(
+    _env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+    given: u8,
+    api: i32,
+) {
+    use std::sync::atomic::Ordering;
+    ACCESS.store(if given != 0 { 1 } else { 2 }, Ordering::Release);
+    API.store(api, Ordering::Release);
+}
+
+/// Whether the app has access to the device's files, as the activity
+/// last told it: Android lets an app read what other apps put under
+/// Download only with it, and a theme from a folder on the device lies
+/// there. `None` before the activity said anything.
+pub fn storage_access() -> Option<bool> {
+    match ACCESS.load(std::sync::atomic::Ordering::Acquire) {
+        1 => Some(true),
+        2 => Some(false),
+        _ => None,
     }
-    // SAFETY: SDL's own call, made from any thread; it posts a message to
-    // the activity's handler and reads nothing of ours.
-    unsafe {
-        SDL_AndroidSendMessage(ASK_STORAGE_ACCESS, 0);
+}
+
+/// The API level of the Android this runs on; 0 before the activity told it.
+pub fn api_level() -> i32 {
+    API.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Ask the activity to put Android's question for access to the device's
+/// files. `again` for a user's own act, asked every time; without it, as
+/// from the display's own start, once per start of the app: a session
+/// starts again with every setting applied, and the screen would come
+/// back with each. The activity does nothing when the access is there
+/// already, and waits for the app to be in front where it is not. Whether
+/// the activity was asked.
+pub fn ask_storage_access(again: bool) -> bool {
+    let before = ASKED.swap(true, std::sync::atomic::Ordering::AcqRel);
+    if before && !again {
+        return false;
     }
+    // SAFETY: SDL's own call, made from any thread (one SDL did not start
+    // is attached to Java by it); it posts a message to the activity's
+    // handler and reads nothing of ours. Zero is SDL's word for sent.
+    unsafe { SDL_AndroidSendMessage(ASK_STORAGE_ACCESS, 0) == 0 }
 }
 
 #[allow(unused_unsafe)]
