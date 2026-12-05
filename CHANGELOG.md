@@ -2,6 +2,20 @@
 
 All notable changes to Glass are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.75] - 2026-12-05
+
+### Changed
+
+- **The Open a GitHub issue button opens the issue through GitHub's form.** The button of the Manager's report and of a remote's report opened a blank issue with the report as one text, while an issue written by hand on GitHub is asked for twelve answers by the form. The button now opens that form with the boxes the player knows already filled: the Volumio version, the Glass version, the device and its RAM, the screen from the sheet's Screen and Panels rows, the theme on show, the source while something plays or is paused, the performance profile and the log's link. What happened holds your own words and the report's head, with the whole report under them where the address can carry it; a longer report is on the clipboard, and the box says to paste it there. The title is the symptom and your words. What you expected, the steps and the tick for full logging are yours to give on GitHub, and nothing is sent until you send it there. A remote's button fills what a remote knows: its own version and the player's, its machine and the player's device, its screen, the player's theme, source and profile, with addresses hidden as in its report; the log's link is the player's report's to give.
+
+### Fixed
+
+- **A report whose log was sent while another tab was on show came without the Panels row.** The Manager reads the screen's facts for the Status sheet on show alone, and a report took the sheet as it stood. A report now reads them whatever tab is on show.
+
+### Diagnostics
+
+No new check, sheet row or Troubleshooting row: the change is where a report goes. Troubleshooting's "Reporting a problem" and the Manager and Remotes pages say what the button fills and what stays the reporter's.
+
 ## [0.11.74] - 2026-12-05
 
 ### Fixed
