@@ -2,6 +2,35 @@
 
 All notable changes to Glass are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.76] - 2026-12-06
+
+### Fixed
+
+- **On DSD the meters fell behind the sound and stopped after a few minutes.** Native DSD and DoP alike, since 0.7.0, while linear audio was not affected: the needles ran later and later behind the sound from the first second and stood still after a few minutes, the sound playing on. The tap measured one-bit audio in more hops than the stream holds, a hop of its own for whatever a write left short of one, and placed each hop a whole hop after the one before, so the hops waiting for their time grew in number until their line was full; from then on every new hop pushed out the one whose time was next, and none was shown. One-bit audio is measured in a hop per 1024 frames whatever the player writes, what a write leaves short carried into the next. A hop behind its sound closes in on it and is never placed more than a second behind. A full line joins its hops two into one and loses none. Asked on the forum.
+- **The meters ran behind the sound.** A hop is shown when its audio is heard, by the delay the sound card says. The tap took that delay as counted from the last frame it had at hand, which it is not while a write crosses in pieces, while the player writes as the tap asks, at a buffer's fill, or where another plugin stands above the tap. The meters then ran behind the sound by up to the length of a write, the more the larger the player's writes: multichannel audio, the highest DSD rates and deep buffers most. Each piece now carries its place in the stream, and the delay is taken only together with the place it counts from. On a test device with a clock of its own every hop of every stream is shown within 5 milliseconds of its sound, where the release before ran from 60 milliseconds to more than a second behind.
+- **At the highest rates the meters lost part of what was written.** The line that carries the samples from the audio to the measuring held the same half a million samples for every stream, and a stream whose buffer holds more lost the rest to the meters, DSD512 on every write; the sound itself was never touched. The line holds the stream's own buffer: a megabyte of memory for most streams, sixteen at the most.
+- **After a seek the meters showed sound that was not played.** A seek drops what the sound card had not played yet; its hops were shown all the same, and the first hops of the new position came up to 25 milliseconds before their sound. A stream begins where the player prepares it: what was written before is passed over, and what waited is dropped with the sound.
+- **On native DSD both needles showed the two channels mixed.** The tap took alternate samples for the channels, where each channel of native DSD has words of its own; left and right read the same. Each channel is measured from its own words. DoP was not affected.
+- **A sound card whose clock runs fast left the meters further behind every minute.** A hop that came sooner than a hop after the one before was moved later, and the lag was kept: at the quarter of a percent USB allows, a third of a second after two minutes. The lag is given back.
+- **A DoP stream written in very short pieces was read as linear audio.** A piece of fewer than eight samples cannot show DoP's markers and was measured as linear audio, a burst of full level on the meters. It is what the stream's last piece that could tell said it was.
+- **Hops that waited while the theme changed went out with the old spectrum's bands.** A theme that asks for other bands, another scale or window while hops wait for their time: those hops went into the new ring with the bands of the one before, cut or padded to fit. They keep their levels and carry the new spectrum's bands empty.
+- **A count that wraps on a 32-bit player.** The count of pieces between the audio and the measuring wraps after weeks of unbroken play, and the look that met the wrap lost its pieces. The count is read across its wrap.
+- **A ring read in the instant of its making.** A ring's file said what it was, its first eight bytes, before the rest of its header was written, at its making and when it was made again after a logout. A reader that opened it in between, a window of nanoseconds, kept a header with zeros in it for the life of the stream: a spectrum's scale among them, and an audio ring's mark for one-bit audio. What the file is, is written last, and the display and the tap's own tools ask it first. The contract says so for every other reader.
+- **One-bit audio is marked as such.** The flag for one-bit audio on a hop, in the ring's and the wire's contract, was not set on the hops the tap published. Every hop of DoP and native DSD carries it.
+- **The Status tab said "measured" while the meters stood.** The Player row read "measured" whenever any ring of the tap was written, the audio ring among them, which is written from the sound itself before any measuring. It reads the measurement ring.
+
+### Changed
+
+- **evotap 0.1.2.** The tap with the fixes above. The rings' layouts, the demand and the snippet are as they were; each tap takes memory for its stream's buffer, as the contract says. Released at foonerd/evotap in step.
+
+### Diagnostics
+
+- **Status tab, the Player row.** While something plays it says "measured", or why not: "not measured: the source plays below the tap", "not measured: the sound passes the tap, the measuring has stopped", or "not measured: a format the tap does not measure".
+- **Find a problem, "The meters show but do not move".** A measuring that has stopped is named as a likely cause and as a fault in Glass, with what brings the meters back (stop and play again) and the report to make; a format the tap passes on and does not measure is named by its name.
+- **A remote's report.** The player state line says "the measuring has stopped" where the player's does.
+- **The Manager's API.** `GET /api/status` carries `measuring` beside `measured`: `{ "state": "measured" | "stopped" | "format" | "below", "format" }` while the player plays, null otherwise.
+- **Troubleshooting**, "The meters show but do not move", says the three states and what to do in each. The words are in all eleven languages.
+
 ## [0.11.75] - 2026-12-05
 
 ### Changed
