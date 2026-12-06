@@ -180,11 +180,18 @@ const CHECKS = [
     }
   },
   {
+    // Measured, or why not: the sound passes the tap and the measuring
+    // has stopped (a fault of Glass, a new stream brings it back); it
+    // passes in a format the tap does not measure; or it reaches the card
+    // below the tap.
     id: 'measured', symptoms: ['not-moving', 'remotes'],
     run(f) {
       if (!playing(f)) return null;
-      return f.status.measured ? ok('measured', 'DIAG_MEASURED')
-        : cause('measured', 'DIAG_NOT_MEASURED', { service: (f.status.channel && f.status.channel.service) || '?' });
+      if (f.status.measured) return ok('measured', 'DIAG_MEASURED');
+      const m = f.status.measuring || {};
+      if (m.state === 'stopped') return cause('measured', 'DIAG_MEASURING_STOPPED');
+      if (m.state === 'format') return cause('measured', 'DIAG_FORMAT_NOT_MEASURED', { format: m.format || '?' });
+      return cause('measured', 'DIAG_NOT_MEASURED', { service: (f.status.channel && f.status.channel.service) || '?' });
     }
   },
 

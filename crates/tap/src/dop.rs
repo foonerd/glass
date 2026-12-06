@@ -8,6 +8,9 @@
 const MARKER_A: i32 = 0x05;
 const MARKER_B: i32 = 0xFA;
 const PROBE: usize = 64;
+/// Samples it takes to tell: a piece shorter than this says nothing either
+/// way, and is what the stream's last piece that could tell said it was.
+pub const TELLS: usize = 8;
 
 /// Frames per density group at a sample rate: the group's duration, and so
 /// the measurement bandwidth, stays the same from DSD64 to DSD512.
@@ -18,7 +21,7 @@ pub fn group_frames(rate: u32) -> usize {
 /// Whether the first frames carry the alternating DoP markers.
 pub fn is_stream(samples: &[i16]) -> bool {
     let n = samples.len().min(PROBE);
-    if n < 8 {
+    if n < TELLS {
         return false;
     }
     let mut prev = -1;

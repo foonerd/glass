@@ -8,7 +8,10 @@
 //! - header, 256 bytes: magic `EVOMETER` (`GLASSTAP` before the evotap rename, read too), version, header size, sample rate,
 //!   channels, FFT size, bins per channel, slot count, slot size, writer
 //!   pid, hop, then the sequence of the last slot published and the time it
-//!   was published, both written last with release ordering.
+//!   was published, both written last with release ordering. The magic
+//!   is the last thing written at a file's making, and the first a reader
+//!   asks: a file without it is no ring yet, one with it has its header
+//!   whole.
 //! - slots: sequence, time in nanoseconds since the monotonic clock's
 //!   start, frames seen so far, peak per channel, RMS per channel, spectrum
 //!   per channel, and the sequence again. A reader whose two sequences
@@ -311,6 +314,20 @@ impl Map {
         // Every atomic offset is 8-aligned within a page-aligned mapping.
         unsafe { &*(self.ptr.add(at) as *const AtomicU64) }
     }
+
+    /// Say what the file is: its first eight bytes, with release ordering,
+    /// so whatever was written before them is there for a reader that
+    /// finds them.
+    pub(crate) fn sign(&self, magic: &[u8; 8]) {
+        self.atomic_u64(0)
+            .store(u64::from_ne_bytes(*magic), Ordering::Release);
+    }
+
+    /// What the file says it is. A reader asks this before it reads
+    /// anything else of the file.
+    pub(crate) fn says(&self) -> [u8; 8] {
+        self.atomic_u64(0).load(Ordering::Acquire).to_ne_bytes()
+    }
 }
 
 #[cfg(unix)]
@@ -372,7 +389,7 @@ pub(crate) fn inode_of(cpath: &CString) -> Option<u64> {
 /// Make a file of `len` bytes at `cpath` and map it for writing; the
 /// file is removed again when the mapping fails.
 #[cfg(unix)]
-pub(crate) fn create_mapped(cpath: &CString, len: usize) -> io::Result<Map> {
+fn create_mapped(cpath: &CString, len: usize) -> io::Result<Map> {
     let fd = unsafe {
         libc::open(
             cpath.as_ptr(),
@@ -401,6 +418,34 @@ pub(crate) fn create_mapped(cpath: &CString, len: usize) -> io::Result<Map> {
             Err(e)
         }
     }
+}
+
+/// Make a ring's file: `len` bytes at `cpath`, filled by `fill` with all
+/// it holds at its making but its first eight bytes, and only then signed
+/// with `magic`. The file is there under its name from the first moment,
+/// and a reader may open it at any: it asks the magic first, so it finds
+/// no ring at all or a header that is whole, never one half written.
+/// `fill` leaves the first eight bytes as they are, zeros.
+#[cfg(unix)]
+pub(crate) fn made(
+    cpath: &CString,
+    len: usize,
+    magic: &[u8; 8],
+    fill: impl FnOnce(&mut [u8]),
+) -> io::Result<Map> {
+    let mut map = create_mapped(cpath, len)?;
+    let bytes = map.bytes_mut();
+    // A file of this name left by a process of this number long gone
+    // says what it was until here.
+    bytes[..8].fill(0);
+    fill(bytes);
+    debug_assert_eq!(
+        map.says(),
+        [0; 8],
+        "a ring's making wrote what the file is before the file was whole"
+    );
+    map.sign(magic);
+    Ok(map)
 }
 
 /// The writing side. Creating one creates the file; dropping it removes it.
@@ -446,11 +491,8 @@ impl Writer {
         let path = dir.join(format!("{PREFIX}{tag}.{}.{instance}", std::process::id()));
         let cpath = CString::new(path.to_string_lossy().as_bytes())
             .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
-        let mut map = create_mapped(&cpath, len)?;
-        {
-            let bytes = map.bytes_mut();
+        let map = made(&cpath, len, MAGIC, |bytes| {
             bytes[..len].fill(0);
-            bytes[H_MAGIC..H_MAGIC + 8].copy_from_slice(MAGIC);
             put_u32(bytes, H_VERSION, VERSION);
             put_u32(bytes, H_HEADER_BYTES, HEADER_BYTES as u32);
             put_u32(bytes, H_RATE, rate);
@@ -462,7 +504,7 @@ impl Writer {
             put_u32(bytes, H_PID, std::process::id());
             put_u32(bytes, H_HOP, hop);
             put_u32(bytes, H_SCALE, u32::from(demand.scale.byte()));
-        }
+        })?;
         Ok(Self {
             map,
             path,
@@ -497,14 +539,16 @@ impl Writer {
         if !file_gone(&self.cpath) {
             return false;
         }
-        let Ok(mut fresh) = create_mapped(&self.cpath, self.len) else {
+        let healed = self.healed + 1;
+        let held = self.map.bytes();
+        let Ok(fresh) = made(&self.cpath, self.len, MAGIC, |bytes| {
+            bytes[H_MAGIC + 8..].copy_from_slice(&held[H_MAGIC + 8..]);
+            put_u32(bytes, H_HEALED, healed);
+        }) else {
             return false;
         };
-        fresh.bytes_mut().copy_from_slice(self.map.bytes());
         self.map = fresh;
-        self.healed += 1;
-        let healed = self.healed;
-        put_u32(self.map.bytes_mut(), H_HEALED, healed);
+        self.healed = healed;
         true
     }
 
@@ -597,13 +641,15 @@ impl Reader {
         let map = Map::open(fd, len, false);
         unsafe { libc::close(fd) };
         let map = map?;
+        // What the file is, asked before anything else of it is read: a
+        // writer says it last, so with it the header is whole.
+        let magic = &map.says();
         let bytes = map.bytes();
         let version = get_u32(bytes, H_VERSION);
         // A ring of version 1, from a tap that measured before the bank,
         // is read too: an audio process keeps the tap it loaded until it
         // restarts, and its raw spectrum is projected onto a bank. So is
         // a ring under the magic from before the evotap rename.
-        let magic = &bytes[H_MAGIC..H_MAGIC + 8];
         if (magic != MAGIC && magic != OLD_MAGIC) || !(1..=VERSION).contains(&version) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -977,6 +1023,53 @@ mod tests {
         assert!(writer.path().exists(), "a publish after the interval heals");
         assert_eq!(writer.healed(), 2);
         assert_eq!(Reader::open(writer.path()).unwrap().info().seq, 4);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_ring_is_no_ring_to_a_reader_until_its_making_is_done() {
+        let dir = std::env::temp_dir().join(format!("evotap-made-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        // A whole ring's bytes, as a writer makes them.
+        let demand = bank::Demand::new(16, 2, bank::Scale::Mel);
+        let writer = Writer::create(&dir, "whole", 48_000, 2, demand, 1024, 4).unwrap();
+        let whole = fs::read(writer.path()).unwrap();
+        assert_eq!(&whole[..8], MAGIC);
+        // The same bytes written into a file of another name as a making
+        // writes them, all but what the file is: a reader that opens it
+        // there, its header whole but for that, is refused.
+        let path = dir.join(format!("{PREFIX}made.1.0"));
+        let cpath = CString::new(path.to_string_lossy().as_bytes()).unwrap();
+        let map = made(&cpath, whole.len(), MAGIC, |bytes| {
+            bytes[8..].copy_from_slice(&whole[8..]);
+            assert!(
+                Reader::open(&path).is_err(),
+                "read before its making was done"
+            );
+        })
+        .unwrap();
+        // Signed, it is the ring.
+        let info = Reader::open(&path).unwrap().info();
+        assert_eq!(
+            (info.rate, info.bins, info.slots, info.hop, info.scale),
+            (48_000, 16, 4, 1024, u32::from(bank::Scale::Mel.byte()))
+        );
+        // A file of the name left by a process long gone is a ring to a
+        // reader as it lies there, and none from the moment it is made
+        // again until that making is done.
+        drop(map);
+        assert!(Reader::open(&path).is_ok());
+        let again = made(&cpath, whole.len(), MAGIC, |bytes| {
+            assert!(
+                Reader::open(&path).is_err(),
+                "the name's last ring was read while a new one was made"
+            );
+            bytes[8..].copy_from_slice(&whole[8..]);
+        })
+        .unwrap();
+        assert!(Reader::open(&path).is_ok());
+        drop(again);
         let _ = fs::remove_dir_all(&dir);
     }
 }

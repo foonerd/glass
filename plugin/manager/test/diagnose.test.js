@@ -165,7 +165,36 @@ test('the meters show but do not move: the tap out of the chain, a source below 
   f = healthy(); f.status.measured = false; f.status.channel.service = 'spop';
   const m = one(diagnose('not-moving', f), 'measured');
   assert.strictEqual(m.kind, 'cause');
+  assert.strictEqual(m.key, 'DIAG_NOT_MEASURED');
   assert.deepStrictEqual(m.with, { service: 'spop' });
+  // The same where the rings say so, and from a Manager that says nothing.
+  f.status.measuring = { state: 'below', format: null };
+  assert.strictEqual(one(diagnose('not-moving', f), 'measured').key, 'DIAG_NOT_MEASURED');
+  // The sound passes the tap and its measuring has stopped: named as that,
+  // not as a source below the tap, for the meters and for remotes alike.
+  f = healthy(); f.status.measured = false; f.status.measuring = { state: 'stopped', format: 'DSD_U32_BE' };
+  for (const symptom of ['not-moving', 'remotes']) {
+    const stopped = one(diagnose(symptom, f), 'measured');
+    assert.strictEqual(stopped.kind, 'cause', symptom);
+    assert.strictEqual(stopped.key, 'DIAG_MEASURING_STOPPED', symptom);
+    assert.strictEqual(diagnose(symptom, f).found, true, symptom + ': a cause is found');
+  }
+  // It passes the tap in a format the tap does not measure: named with it.
+  f.status.measuring = { state: 'format', format: 'FLOAT64_LE' };
+  const format = one(diagnose('not-moving', f), 'measured');
+  assert.strictEqual(format.key, 'DIAG_FORMAT_NOT_MEASURED');
+  assert.deepStrictEqual(format.with, { format: 'FLOAT64_LE' });
+  // Measured is measured, whatever else is said.
+  f = healthy(); f.status.measuring = { state: 'measured', format: null };
+  assert.strictEqual(one(diagnose('not-moving', f), 'measured').kind, 'ok');
+  // The words in every language, with the format where it is named.
+  for (const lang of LANGUAGES) {
+    const s = require('../../i18n/strings_' + lang + '.json').GLASS;
+    assert.ok(s.MANAGER_DIAG_MEASURING_STOPPED && s.MANAGER_DIAG_MEASURING_STOPPED.indexOf('{') === -1, lang);
+    assert.ok(s.MANAGER_DIAG_FORMAT_NOT_MEASURED.indexOf('{format}') !== -1, lang);
+    assert.ok(s.MANAGER_ST_MEASURING_STOPPED && s.MANAGER_ST_FORMAT_NOT_MEASURED, lang);
+    assert.notStrictEqual(s.MANAGER_ST_MEASURING_STOPPED, s.MANAGER_ST_NOT_MEASURED, lang);
+  }
   f = healthy(); f.status.channel.status = 'pause';
   const r = diagnose('not-moving', f);
   assert.strictEqual(one(r, 'playing').kind, 'cause');

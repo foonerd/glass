@@ -9,18 +9,18 @@
 //! Configuration keys beside `slave`: `ring`, `hop`, `slots`,
 //! as for the scope.
 
-use std::collections::VecDeque;
 use std::ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 use tap::fifo::ignore_sigpipe;
 use tap::measure::{self, Measure, Shape};
-use tap::relay::{Chunk, Relay};
-use tap::ring::{now_ns, Frame};
+use tap::pace::{Heard, Timeline, Word};
+use tap::relay::{self, room_for, whole_frames, Chunk, Event, Relay};
+use tap::ring::now_ns;
 use tap::sample::Layout;
 
 use crate::ffi::{snd_config_t, snd_pcm_t};
@@ -129,30 +129,41 @@ mod ext {
 
 use ext::*;
 
-/// Samples the relay holds: two thirds of a second of stereo at 384 kHz,
-/// a fifth of a second of DSD256; a player writes at most its buffer
-/// ahead, and the measuring thread drains as the hops fall due.
-const RELAY_SAMPLES: usize = 1 << 19;
 /// How long the measuring thread sleeps between looks when nothing comes.
 const WAIT_MS: c_int = 100;
-/// Hops held back for their time, at most; beyond that the stream has
-/// stalled and the oldest go.
-const PENDING_MAX: usize = 1024;
+
+/// How many times the measuring thread asks the PCM for its word at one
+/// look, at the most.
+const ASKS: usize = 4;
+
+/// The stream on hand, from hw_params to the measuring thread.
+struct Stream {
+    shape: Option<Shape>,
+    /// The relay its transfers cross, sized to the stream's buffer.
+    relay: Arc<Relay>,
+}
 
 /// What the two threads share.
 struct Shared {
-    relay: Relay,
-    /// The stream's shape, from hw_params to the measuring thread.
-    shape: Mutex<Option<Shape>>,
+    /// What the measuring thread sleeps on, the tap's whole life: every
+    /// relay of the tap wakes it.
+    event: Arc<Event>,
+    stream: Mutex<Stream>,
     /// Frames the player keeps ahead of what is heard, as the buffer and
     /// period it asked for say: a period written is heard after them. The
     /// fallback when the PCM cannot say its delay.
     lead: AtomicU32,
     /// The tap's own PCM, for the measuring thread to ask how many frames
-    /// stand between the last one written and the sound. libasound locks
-    /// each PCM for the call, so the audio thread's transfer and this
-    /// thread's question take turns; the transfer itself never asks.
+    /// stand between the last one written and the sound; the transfer
+    /// itself never asks.
     pcm: AtomicPtr<snd_pcm_t>,
+    /// Frames of the whole transfers handed over since the tap was
+    /// opened, stored as the last thing a transfer does, just before the
+    /// PCM counts it: the place in the stream the PCM's word is of.
+    handed: AtomicU64,
+    /// That count where the stream on hand began: at its hw_params, and
+    /// at every prepare since.
+    since: AtomicU64,
     /// Bumped by every hw_params; the measuring thread starts afresh.
     generation: AtomicU32,
     reset: AtomicBool,
@@ -163,6 +174,12 @@ struct Shared {
 struct Tap {
     shared: Arc<Shared>,
     worker: Option<JoinHandle<()>>,
+    /// The relay of the stream on hand; the measuring thread holds the
+    /// same one from the stream's hw_params on.
+    relay: Arc<Relay>,
+    /// Frames handed over since the tap was opened: where the next
+    /// transfer begins in the stream.
+    position: u64,
     layout: Option<Layout>,
     channels: usize,
     playback: bool,
@@ -193,6 +210,16 @@ fn tap<'a>(ext: *mut snd_pcm_extplug_t) -> Option<&'a mut Tap> {
 }
 
 impl Tap {
+    /// The piece on hand across the relay, marked with its transfer's
+    /// arrival and its own place in the stream, a frame being `stride`
+    /// samples. Returns the place of the piece after it.
+    fn pass(&mut self, now: u64, at: u64, stride: usize) -> u64 {
+        self.relay.push(&self.scratch, now, at);
+        let frames = (self.scratch.len() / stride.max(1)) as u64;
+        self.scratch.clear();
+        at + frames
+    }
+
     /// The samples of `frames` frames from `areas`, on the 16-bit scale or
     /// as DSD bytes, across the relay.
     unsafe fn hand_over(
@@ -208,7 +235,12 @@ impl Tap {
         let now = now_ns();
         let width = layout.bytes();
         let dsd = layout.is_dsd();
-        let capacity = self.scratch.capacity();
+        // A transfer larger than the scratch crosses in pieces, each of
+        // whole frames: the measuring reads every piece from a frame's start.
+        let stride = self.channels * if dsd { width } else { 1 };
+        let capacity = whole_frames(self.scratch.capacity(), stride);
+        // Where the piece on hand begins in the stream.
+        let mut at = self.position;
         for f in 0..frames {
             for ch in 0..self.channels {
                 let a = &*areas.add(ch);
@@ -218,23 +250,20 @@ impl Tap {
                 if dsd {
                     for b in bytes {
                         if self.scratch.len() == capacity {
-                            self.shared.relay.push(&self.scratch, now);
-                            self.scratch.clear();
+                            at = self.pass(now, at, stride);
                         }
                         self.scratch.push(*b as i16);
                     }
                 } else {
                     if self.scratch.len() == capacity {
-                        self.shared.relay.push(&self.scratch, now);
-                        self.scratch.clear();
+                        at = self.pass(now, at, stride);
                     }
                     self.scratch.push(layout.to_i16(bytes));
                 }
             }
         }
         if !self.scratch.is_empty() {
-            self.shared.relay.push(&self.scratch, now);
-            self.scratch.clear();
+            self.pass(now, at, stride);
         }
     }
 
@@ -323,15 +352,21 @@ unsafe extern "C" fn transfer(
     }
     if let Some(t) = tap(ext) {
         if !t.failed && t.playback {
+            let frames = size as usize;
             let outcome = catch_unwind(AssertUnwindSafe(|| {
-                t.hand_over(src_areas, src_offset as usize, size as usize);
-                t.hand_audio(src_areas, src_offset as usize, size as usize);
+                t.hand_over(src_areas, src_offset as usize, frames);
+                t.hand_audio(src_areas, src_offset as usize, frames);
             }));
             if outcome.is_err() {
                 t.failed = true;
                 t.audio = None;
                 note("hand-over failed; the tap copies and measures no more");
             }
+            // The transfer is whole. Its frames are counted last of all,
+            // just before the PCM counts them itself: the measuring
+            // thread takes the PCM's word together with this count.
+            t.position += frames as u64;
+            t.shared.handed.store(t.position, Ordering::Release);
         }
     }
     size as c_long
@@ -405,11 +440,30 @@ unsafe extern "C" fn hw_params(
             channels: e.channels,
             layout,
         });
-        if let Ok(mut s) = t.shared.shape.lock() {
-            *s = shape;
+        // The relay holds the stream's buffer: what the player can write
+        // before it must wait for the sound. A stream whose buffer asks
+        // for another size gets a relay of its own; the measuring thread
+        // takes it with the shape.
+        let stride = t.channels
+            * match t.layout {
+                Some(layout) if layout.is_dsd() => layout.bytes(),
+                _ => 1,
+            };
+        let room = room_for(buffer as usize, period as usize, stride);
+        if t.relay.capacity() != room {
+            match Relay::waking(room, t.shared.event.clone()) {
+                Ok(relay) => t.relay = Arc::new(relay),
+                Err(err) => note(&format!("the relay stays as it is: {err}")),
+            }
+        }
+        // The stream on hand begins here in the tap's count of frames.
+        t.shared.since.store(t.position, Ordering::Release);
+        if let Ok(mut s) = t.shared.stream.lock() {
+            s.shape = shape;
+            s.relay = t.relay.clone();
         }
         t.shared.generation.fetch_add(1, Ordering::Release);
-        t.shared.relay.wake();
+        t.shared.event.wake();
     }));
     if outcome.is_err() {
         t.failed = true;
@@ -420,6 +474,9 @@ unsafe extern "C" fn hw_params(
 
 unsafe extern "C" fn init(ext: *mut snd_pcm_extplug_t) -> c_int {
     if let Some(t) = tap(ext) {
+        // The player prepared the PCM: what it wrote before is gone, and
+        // the stream begins again here in the tap's count of frames.
+        t.shared.since.store(t.position, Ordering::Release);
         t.shared.reset.store(true, Ordering::Release);
     }
     0
@@ -431,7 +488,7 @@ unsafe extern "C" fn close(ext: *mut snd_pcm_extplug_t) -> c_int {
         (*ext).private_data = std::ptr::null_mut();
         let mut t = Box::from_raw(p);
         t.shared.stop.store(true, Ordering::Release);
-        t.shared.relay.wake();
+        t.shared.event.wake();
         if let Some(worker) = t.worker.take() {
             let _ = worker.join();
         }
@@ -455,12 +512,50 @@ static CALLBACKS: snd_pcm_extplug_callback_t = snd_pcm_extplug_callback_t {
 
 static NAME: &[u8] = b"evotap\0";
 
+/// The PCM's word on the sound, with the clock at its answer: how many
+/// frames stand between the last one it counts as written and the sound,
+/// taken together with the tap's own count of whole transfers, which is
+/// the place that frame has in the stream.
+///
+/// libasound locks a PCM for a write, through the transfer and its own
+/// count of it, and for this question. Where the tap is the PCM the
+/// player writes to, the question waits for a write on its way, and the
+/// two counts agree whenever no transfer ended while the PCM answered.
+/// Where a plugin above the tap does the writing the question does not
+/// wait, and the counts differ only for the moment between the tap's
+/// count and the PCM's own. A transfer that ended while the PCM answered
+/// leaves the answer without a place, and the thread asks again; after
+/// `ASKS` such answers, and where the PCM does not say its delay, there
+/// is no word, and the timeline goes by the lead.
+fn ask(shared: &Shared) -> (u64, Option<Word>) {
+    let pcm = shared.pcm.load(Ordering::Acquire);
+    if pcm.is_null() {
+        return (now_ns(), None);
+    }
+    for _ in 0..ASKS {
+        let before = shared.handed.load(Ordering::Acquire);
+        let mut delay: c_long = -1;
+        let said = unsafe { snd_pcm_delay(pcm, &mut delay) } == 0 && delay >= 0;
+        let now = now_ns();
+        if !said {
+            return (now, None);
+        }
+        let after = shared.handed.load(Ordering::Acquire);
+        if let Some(word) = Word::said(before, delay as u64, after) {
+            return (now, Some(word));
+        }
+    }
+    (now_ns(), None)
+}
+
 /// The measuring thread: takes what the relay holds, measures it for the
 /// stream's shape, and puts each hop into the ring when its audio is
-/// heard: a chunk is heard from the lead after it arrived, and a hop when
-/// its last frame plays. So a period written at once fills the ring
-/// evenly, and the meters keep step with the sound.
-fn run(shared: Arc<Shared>, settings: Settings) {
+/// heard: a hop when its last frame plays. So a period written at once
+/// fills the ring evenly, and the meters keep step with the sound. When a
+/// hop is shown is the timeline's to say (`tap::pace`); this thread gives
+/// it the pieces with their places in the stream, the clock and the PCM's
+/// word, and publishes what it hands back.
+fn run(shared: Arc<Shared>, mut relay: Arc<Relay>, settings: Settings) {
     let mut measure = Measure::new(
         tap::ring::DIR,
         measure::Settings {
@@ -470,102 +565,67 @@ fn run(shared: Arc<Shared>, settings: Settings) {
         },
     );
     let mut seen = 0u32;
-    let mut buf: Vec<i16> = Vec::with_capacity(shared.relay.capacity());
+    let mut buf: Vec<i16> = Vec::with_capacity(relay.capacity());
     let mut chunks: Vec<Chunk> = Vec::with_capacity(256);
-    let mut pending: VecDeque<(u64, Frame)> = VecDeque::with_capacity(PENDING_MAX);
-    // Frames the player has written since the stream began, and when the
-    // last hop fell due: a stream starts with an empty buffer, so its first
-    // frames are heard at once, and hops keep their cadence when the
-    // player writes ahead of the sound.
-    let mut written = 0u64;
-    let mut last_due = 0u64;
+    let mut timeline = Timeline::new();
     while !shared.stop.load(Ordering::Acquire) {
         let now = now_ns();
-        let timeout = match pending.front() {
-            Some((due, _)) => {
-                (due.saturating_sub(now) / 1_000_000).clamp(1, WAIT_MS as u64) as c_int
-            }
+        let timeout = match timeline.next_due() {
+            Some(due) => (due.saturating_sub(now) / 1_000_000).clamp(1, WAIT_MS as u64) as c_int,
             None => WAIT_MS,
         };
-        shared.relay.wait(timeout);
+        shared.event.wait(timeout);
+        // What waits, before anything else is read: a piece in hand was
+        // handed over before whatever the thread reads next, so a stream
+        // it learns of below has every one of its pieces either here,
+        // told apart by its place, or still to come.
+        buf.clear();
+        chunks.clear();
+        relay.drain(&mut buf, &mut chunks);
         let generation = shared.generation.load(Ordering::Acquire);
         if generation != seen {
             seen = generation;
-            // What the old stream left behind is not the new stream's.
-            buf.clear();
-            chunks.clear();
-            shared.relay.drain(&mut buf, &mut chunks);
-            pending.clear();
-            written = 0;
-            last_due = 0;
-            let shape = shared.shape.lock().ok().and_then(|s| *s);
+            let stream = shared
+                .stream
+                .lock()
+                .ok()
+                .map(|s| (s.shape, s.relay.clone()));
+            let shape = stream.and_then(|(shape, next)| {
+                if !Arc::ptr_eq(&relay, &next) {
+                    // The new stream crosses a relay of its own; what the
+                    // old relay held was the old stream's.
+                    relay = next;
+                    let mut room = Vec::new();
+                    if room.try_reserve_exact(relay.capacity()).is_ok() {
+                        buf = room;
+                    }
+                    buf.clear();
+                    chunks.clear();
+                    relay.drain(&mut buf, &mut chunks);
+                }
+                shape
+            });
+            // What the old stream left behind is not the new stream's:
+            // a piece from before it began is passed over by its place.
+            timeline.start(shared.since.load(Ordering::Acquire));
             if let Err(e) = measure.set_shape(shape) {
                 note(&e);
             }
         }
         if shared.reset.swap(false, Ordering::AcqRel) {
+            // The player prepared the PCM: its buffer is empty again, and
+            // what waited to be shown was of sound that is gone.
             measure.reset();
+            timeline.start(shared.since.load(Ordering::Acquire));
         }
-        buf.clear();
-        chunks.clear();
-        if shared.relay.drain(&mut buf, &mut chunks) > 0 {
-            if let Some(shape) = measure.shape() {
-                let rate = shape.rate.max(1) as u64;
-                let lead = shared.lead.load(Ordering::Acquire) as u64;
-                let per_frame = (shape.channels as u64).max(1)
-                    * if shape.layout.is_dsd() {
-                        shape.layout.bytes() as u64
-                    } else {
-                        1
-                    };
-                let hop_ns = measure.hop() as u64 * 1_000_000_000 / rate;
-                // The demand may ask for the hops ahead of the sound, for a
-                // screen whose own path to the eye runs behind it.
-                let ahead_ns = u64::from(measure.demand().ahead_ms) * 1_000_000;
-                // The PCM says how many frames stand between the last one
-                // written and the sound; from that the moment the last of
-                // these chunks ends is known, and every chunk before it.
-                let pcm = shared.pcm.load(Ordering::Acquire);
-                let mut delay: c_long = -1;
-                let told =
-                    !pcm.is_null() && unsafe { snd_pcm_delay(pcm, &mut delay) } == 0 && delay >= 0;
-                let total: u64 = chunks.iter().map(|c| c.samples as u64).sum::<u64>() / per_frame;
-                let end_of_all = now_ns() + delay.max(0) as u64 * 1_000_000_000 / rate;
-                let mut before = 0u64;
-                let mut offset = 0usize;
-                for chunk in &chunks {
-                    let n = chunk.samples as usize;
-                    let samples = &buf[offset..offset + n];
-                    offset += n;
-                    let frames = n as u64 / per_frame;
-                    let heard_from = if told {
-                        end_of_all.saturating_sub((total - before) * 1_000_000_000 / rate)
-                    } else {
-                        // Heard after whatever the buffer holds ahead of it:
-                        // the lead once the player has filled the buffer,
-                        // less before.
-                        chunk.time_ns + written.min(lead) * 1_000_000_000 / rate
-                    };
-                    before += frames;
-                    written += frames;
-                    measure.take(samples, &mut |frame, frames_in| {
-                        let due = (heard_from + frames_in as u64 * 1_000_000_000 / rate)
-                            .saturating_sub(ahead_ns)
-                            .max(last_due + hop_ns);
-                        last_due = due;
-                        if pending.len() >= PENDING_MAX {
-                            pending.pop_front();
-                        }
-                        pending.push_back((due, frame.clone()));
-                    });
-                }
-            }
+        if !chunks.is_empty() && measure.shape().is_some() {
+            let lead = shared.lead.load(Ordering::Acquire) as u64;
+            let (now, word) = ask(&shared);
+            timeline.take(&mut measure, &buf, &chunks, Heard { now, word, lead });
         }
         let now = now_ns();
-        while pending.front().is_some_and(|(due, _)| *due <= now) {
-            if let Some((_, frame)) = pending.pop_front() {
-                measure.publish(&frame);
-            }
+        while let Some(frame) = timeline.due(now) {
+            measure.publish(&frame);
         }
     }
 }
@@ -621,18 +681,29 @@ pub unsafe extern "C" fn _snd_pcm_evotap_open(
             return -libc::EINVAL;
         }
         ignore_sigpipe();
-        let relay = match Relay::new(RELAY_SAMPLES) {
-            Ok(r) => r,
+        // The relay of a stream is made at its hw_params; until then one
+        // of the least size stands in.
+        let made = Event::new().map(Arc::new).and_then(|event| {
+            let relay = Relay::waking(relay::SAMPLES, event.clone())?;
+            Ok((event, Arc::new(relay)))
+        });
+        let (event, relay) = match made {
+            Ok(pair) => pair,
             Err(e) => {
                 note(&format!("no relay: {e}"));
                 return -libc::EIO;
             }
         };
         let shared = Arc::new(Shared {
-            relay,
-            shape: Mutex::new(None),
+            event,
+            stream: Mutex::new(Stream {
+                shape: None,
+                relay: relay.clone(),
+            }),
             lead: AtomicU32::new(0),
             pcm: AtomicPtr::new(std::ptr::null_mut()),
+            handed: AtomicU64::new(0),
+            since: AtomicU64::new(0),
             generation: AtomicU32::new(0),
             reset: AtomicBool::new(false),
             stop: AtomicBool::new(false),
@@ -641,10 +712,11 @@ pub unsafe extern "C" fn _snd_pcm_evotap_open(
             .audio
             .then(|| (settings.ring.clone(), settings.audio_seconds));
         let worker_shared = shared.clone();
+        let worker_relay = relay.clone();
         let pcm_slot = shared.clone();
         let worker = match std::thread::Builder::new()
             .name("evotap".into())
-            .spawn(move || run(worker_shared, settings))
+            .spawn(move || run(worker_shared, worker_relay, settings))
         {
             Ok(h) => h,
             Err(e) => {
@@ -655,10 +727,12 @@ pub unsafe extern "C" fn _snd_pcm_evotap_open(
         let tap = Box::new(Tap {
             shared,
             worker: Some(worker),
+            relay,
+            position: 0,
             layout: None,
             channels: 2,
             playback: stream == SND_PCM_STREAM_PLAYBACK,
-            scratch: Vec::with_capacity(RELAY_SAMPLES / 4),
+            scratch: Vec::with_capacity(relay::PIECE),
             failed: false,
             audio_asked,
             audio: None,
@@ -685,7 +759,7 @@ pub unsafe extern "C" fn _snd_pcm_evotap_open(
             // Nothing of libasound's holds the handle yet: take it all back.
             let mut t = Box::from_raw(ext.private_data as *mut Tap);
             t.shared.stop.store(true, Ordering::Release);
-            t.shared.relay.wake();
+            t.shared.event.wake();
             if let Some(worker) = t.worker.take() {
                 let _ = worker.join();
             }

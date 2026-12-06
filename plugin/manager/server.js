@@ -1552,7 +1552,11 @@ class Manager {
     } catch (e) { /* no channel */ }
     try { const named = this.themeFiles(info.activeTheme); themeFiles = named ? named.files : null; } catch (e) { /* no theme */ }
     return Object.assign(info, {
-      measured: playing && rings.some(function (r) { return r.live; }),
+      // What plays is measured where a measurement ring is written; an
+      // audio ring is no word on that, the tap writes it before any
+      // measuring. Where it is not measured, the rings say why.
+      measured: playing && measuring(rings).state === 'measured',
+      measuring: playing ? measuring(rings) : null,
       remotes: remotes,
       remoteList: remoteList,
       evo: evo,
@@ -2250,7 +2254,7 @@ class Manager {
 }
 
 // The tap's rings under /dev/shm, for the sheet: manager/rings.js.
-const { readRings } = require('./rings');
+const { readRings, measuring } = require('./rings');
 
 // Give a tree to a user, when this process may. Nothing to do otherwise.
 async function ownTree(dir, uid, gid) {

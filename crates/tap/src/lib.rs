@@ -8,8 +8,9 @@
 //! into a shared ring under `/dev/shm`, one file per writer, which the
 //! display reads at its own frame rate. The audio thread only copies and
 //! hands samples across the `relay`; the measuring happens on a thread of
-//! its own. Nothing here blocks the audio, and nothing here allocates once
-//! the stream is set up.
+//! its own, and `pace` says when each hop is shown, so the meters keep
+//! step with the sound. Nothing here blocks the audio, and nothing here
+//! allocates once the stream is set up.
 //!
 //! The `legacy` module writes the same two FIFOs the previous tap wrote, so
 //! the two can run side by side while the switch is made.
@@ -29,6 +30,8 @@ pub mod fifo;
 pub mod legacy;
 #[cfg(unix)]
 pub mod measure;
+#[cfg(unix)]
+pub mod pace;
 #[cfg(unix)]
 pub mod relay;
 pub mod ring;

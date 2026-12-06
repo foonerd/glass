@@ -36,7 +36,7 @@ pcm.<Plugin> {
 }
 ```
 
-Several tap instances in one chain are fine; each costs one copy of the frames per transfer. The contribution goes in through Volumio's plugin contribution API (`volumio_info.has_alsa_contribution` and an `asound/<in>.<out>.<rank>.conf` file) before `softvolume`, so what the tap sees is the stream at full level, whatever the player's volume.
+Several tap instances in one chain are fine; each costs one copy of the frames per transfer, and memory for the stream's buffer on its way to the measuring: a megabyte for most streams, as much as the buffer holds for the highest rates, sixteen megabytes at the most. The contribution goes in through Volumio's plugin contribution API (`volumio_info.has_alsa_contribution` and an `asound/<in>.<out>.<rank>.conf` file) before `softvolume`, so what the tap sees is the stream at full level, whatever the player's volume.
 
 Keys in the PCM node beside `slave`:
 
@@ -54,7 +54,7 @@ The tap publishes through files under `/dev/shm`, one per writing process and pe
 
 ### The measurement ring
 
-`/dev/shm/evometer.<tag>.<pid>.<n>`: the peak and RMS of each channel and the spectrum as a bank of bands per channel with its peak hold, one slot per hop, the newest overwriting the oldest. A 256-byte header, little-endian: magic `EVOMETER`, version 2, header size, sample rate, channels, FFT size, bands per channel, slots, slot size, writer pid, hop, then the sequence and time of the last publish (written last, with release ordering), the bank's scale, and how many times the writer made the file again after finding it gone. Each slot: sequence, time, frames so far, peak and RMS per channel, the bank per channel, the peak hold per channel, the sequence again (a reader whose two sequences disagree caught a write in flight and tries again), and flags. The exact offsets are in Glass's `crates/tap/src/ring.rs`. `evotap-dump [seconds]` prints a line per hop.
+`/dev/shm/evometer.<tag>.<pid>.<n>`: the peak and RMS of each channel and the spectrum as a bank of bands per channel with its peak hold, one slot per hop, the newest overwriting the oldest. A 256-byte header, little-endian: magic `EVOMETER`, version 2, header size, sample rate, channels, FFT size, bands per channel, slots, slot size, writer pid, hop, then the sequence and time of the last publish (written last, with release ordering), the bank's scale, and how many times the writer made the file again after finding it gone. Each slot: sequence, time, frames so far, peak and RMS per channel, the bank per channel, the peak hold per channel, the sequence again (a reader whose two sequences disagree caught a write in flight and tries again), and flags. A hop is published when its audio is heard, by the delay the PCM says, so the ring keeps step with the sound. One-bit audio (native DSD, DoP) is measured by density: the peak and RMS are levels, the bank is empty, and bit 4 of the slot's flags says so. Where a stream's buffer holds more hops than the tap keeps places for (1024), neighbouring hops are published as one slot, with the highest peak, RMS and bands of them and the latest count of frames, so a slot may stand for more than one hop. A hop that waited for its time while another bank was asked for is published with its levels and an empty bank of the new one. The exact offsets are in Glass's `crates/tap/src/ring.rs`. `evotap-dump [seconds]` prints a line per hop.
 
 ### The audio ring
 
@@ -101,7 +101,7 @@ evotap-cat --tag pub --follow > /data/INTERNAL/capture.raw
 
 ## The contract
 
-The rings are a contract: the magic names the layout, the version counts the changes to it, and a reader refuses a version it does not know. Additions come as new versions; nothing within a version moves. The measurement ring is at version 2, the audio ring at version 1. The names from before the evotap rename (`glasstap`, `libglasstap.so`, `type glasstap`, `glasstap.<tag>` rings, `glasstap.demand`) are still read, loaded or answered for a release window, since an audio process keeps the library it loaded until it reopens its device.
+The rings are a contract: the magic names the layout, the version counts the changes to it, and a reader refuses a version it does not know. A ring's file is there under its name from the moment its writer begins to make it, the first time and again after a removal, and the magic is the last thing written at that making: a reader asks the magic first and takes a file without it as no ring yet, and with it the header is whole. Additions come as new versions; nothing within a version moves. The measurement ring is at version 2, the audio ring at version 1. The names from before the evotap rename (`glasstap`, `libglasstap.so`, `type glasstap`, `glasstap.<tag>` rings, `glasstap.demand`) are still read, loaded or answered for a release window, since an audio process keeps the library it loaded until it reopens its device.
 
 ## Licence
 

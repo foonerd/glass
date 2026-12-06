@@ -28,6 +28,10 @@
 //! shared memory) is made again by the writer within half a second, with
 //! its header and an empty data region, the head going on; a reader
 //! tells the new file by its inode and opens it afresh.
+//!
+//! The magic is the last thing written at a file's making, the first
+//! time and again, and the first a reader asks: a file without it is no
+//! ring yet, one with it has its header whole.
 
 #[cfg(unix)]
 use std::ffi::CString;
@@ -41,7 +45,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 #[cfg(unix)]
-use crate::ring::{create_mapped, file_gone, inode_of, now_ns, Map, HEAL_EVERY_NS};
+use crate::ring::{file_gone, inode_of, made, now_ns, Map, HEAL_EVERY_NS};
 
 pub const MAGIC: &[u8; 8] = b"EVOAUDIO";
 pub const VERSION: u32 = 1;
@@ -179,11 +183,8 @@ impl Writer {
         let path = dir.join(format!("{PREFIX}{tag}.{}.{instance}", std::process::id()));
         let cpath = CString::new(path.to_string_lossy().as_bytes())
             .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
-        let mut map = create_mapped(&cpath, len)?;
-        {
-            let bytes = map.bytes_mut();
+        let map = made(&cpath, len, MAGIC, |bytes| {
             bytes[..len].fill(0);
-            bytes[H_MAGIC..H_MAGIC + 8].copy_from_slice(MAGIC);
             put_u32(bytes, H_VERSION, VERSION);
             put_u32(bytes, H_HEADER_BYTES, HEADER_BYTES as u32);
             put_u32(bytes, H_RATE, shape.rate);
@@ -194,7 +195,7 @@ impl Writer {
             put_u32(bytes, H_PID, std::process::id());
             put_u32(bytes, H_FLAGS, if shape.one_bit { FLAG_ONE_BIT } else { 0 });
             put_u64(bytes, H_STARTED, now_ns());
-        }
+        })?;
         Ok(Self {
             map,
             path,
@@ -244,14 +245,16 @@ impl Writer {
         if !file_gone(&self.cpath) {
             return false;
         }
-        let Ok(mut fresh) = create_mapped(&self.cpath, self.len) else {
+        let healed = self.healed + 1;
+        let held = self.map.bytes();
+        let Ok(fresh) = made(&self.cpath, self.len, MAGIC, |bytes| {
+            bytes[H_MAGIC + 8..HEADER_BYTES].copy_from_slice(&held[H_MAGIC + 8..HEADER_BYTES]);
+            put_u32(bytes, H_HEALED, healed);
+        }) else {
             return false;
         };
-        fresh.bytes_mut()[..HEADER_BYTES].copy_from_slice(&self.map.bytes()[..HEADER_BYTES]);
         self.map = fresh;
-        self.healed += 1;
-        let healed = self.healed;
-        put_u32(self.map.bytes_mut(), H_HEALED, healed);
+        self.healed = healed;
         true
     }
 
@@ -351,9 +354,12 @@ impl Reader {
         let map = Map::open(fd, len, false);
         unsafe { libc::close(fd) };
         let map = map?;
+        // What the file is, asked before anything else of it is read: a
+        // writer says it last, so with it the header is whole.
+        let magic = &map.says();
         let bytes = map.bytes();
         let version = get_u32(bytes, H_VERSION);
-        if &bytes[H_MAGIC..H_MAGIC + 8] != MAGIC || version != VERSION {
+        if magic != MAGIC || version != VERSION {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "not a glass audio ring this build reads",
@@ -751,6 +757,39 @@ mod tests {
         assert!(w.path().exists(), "a push after the interval heals");
         assert_eq!(w.healed(), 2);
         assert_eq!(Reader::open(w.path()).unwrap().info().head, 448);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn an_audio_ring_is_no_ring_to_a_reader_until_its_making_is_done() {
+        let d = dir("made");
+        // A whole ring's header, as a writer makes it for a DSD stream.
+        let one_bit = Shape {
+            format: 52,
+            one_bit: true,
+            ..shape()
+        };
+        let w = Writer::create(&d, "whole", one_bit, 1).unwrap();
+        let whole = fs::read(w.path()).unwrap();
+        assert_eq!(&whole[..8], MAGIC);
+        // The same header written into a file of another name as a making
+        // writes it, all but what the file is: a reader that opens it
+        // there is refused, and takes no stream for another kind.
+        let path = d.join(format!("{PREFIX}made.1.0"));
+        let cpath = CString::new(path.to_string_lossy().as_bytes()).unwrap();
+        let map = made(&cpath, whole.len(), MAGIC, |bytes| {
+            bytes[8..HEADER_BYTES].copy_from_slice(&whole[8..HEADER_BYTES]);
+            assert!(
+                Reader::open(&path).is_err(),
+                "read before its making was done"
+            );
+        })
+        .unwrap();
+        // Signed, it is the ring, its one-bit mark with it.
+        let info = Reader::open(&path).unwrap().info();
+        assert!(info.shape.one_bit);
+        assert_eq!((info.shape.rate, info.shape.format), (48_000, 52));
+        drop(map);
         let _ = fs::remove_dir_all(&d);
     }
 }

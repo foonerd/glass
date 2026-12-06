@@ -482,7 +482,7 @@
       ['screen', e.owner ? (e.owner === 'glass-evo' ? 'glass-evo owns the screen' : 'the kiosk owns the screen') + (e.holdMode ? ' · held on ' + e.holdMode : '') : (s.running ? 'the display is up' : 'the display is not up')],
       ['theme on show', (s.activeTheme || '?') + (s.themeSize ? ' · ' + s.themeSize : '') + (s.showing && s.showing.meter ? ' · now ' + s.showing.meter : '')],
       ['remote displays', !r.enabled ? 'not served' : (r.serving ? 'served' : 'NOT RUNNING') + ' · frames ' + (r.ports || {}).frames + ' · channel ' + (r.ports || {}).channel + ' · beacon ' + (r.ports || {}).beacon + ' · ' + r.connected + ' connected, ' + r.receiving + ' receiving frames' + (r.problem ? ' · problem: ' + r.problem : '')],
-      ['player state', ((s.channel || {}).status || '-') + ((s.channel || {}).service ? ' · ' + s.channel.service : '') + (s.measured ? ' · measured' : '')],
+      ['player state', ((s.channel || {}).status || '-') + ((s.channel || {}).service ? ' · ' + s.channel.service : '') + (s.measured ? ' · measured' : (s.measuring && s.measuring.state === 'stopped' ? ' · the measuring has stopped' : ''))],
       ['player\'s recent problems', house.problems && house.problems.length ? house.problems.join('\n') : 'none']
     ];
   }

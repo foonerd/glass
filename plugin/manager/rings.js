@@ -95,4 +95,24 @@ async function readRings(dir) {
   return rings;
 }
 
-module.exports = { readRings, RING_DIR, RING_PREFIX, OLD_RING_PREFIX, AUDIO_RING_PREFIX, ALSA_FORMATS };
+// What the rings say of the sound that plays now. A tap writes its audio
+// ring from the sound itself, on the audio thread, and its measurement
+// ring from the measuring that follows, so the two tell four states:
+// `measured`, a measurement ring is written; `stopped`, the sound passes
+// a tap (its audio ring is written) whose own measurement ring stands
+// still; `format`, it passes a tap that has no measurement ring, as for a
+// format the tap passes on and does not measure; `below`, no tap's ring
+// is written, the sound reaches the card below the tap. With the format
+// the tap sees, where an audio ring says it.
+function measuring(rings) {
+  rings = rings || [];
+  if (rings.some(function (r) { return !r.audio && r.live; })) return { state: 'measured', format: null };
+  const passing = rings.filter(function (r) { return r.audio && r.live; });
+  if (!passing.length) return { state: 'below', format: null };
+  const stopped = passing.find(function (a) {
+    return rings.some(function (r) { return !r.audio && r.tag === a.tag && r.pid === a.pid; });
+  });
+  return stopped ? { state: 'stopped', format: stopped.format || null } : { state: 'format', format: passing[0].format || null };
+}
+
+module.exports = { readRings, measuring, RING_DIR, RING_PREFIX, OLD_RING_PREFIX, AUDIO_RING_PREFIX, ALSA_FORMATS };
