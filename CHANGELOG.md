@@ -2,6 +2,18 @@
 
 All notable changes to Glass are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.78] - 2026-12-07
+
+### Fixed
+
+- **A remote with no player did not answer a held finger.** The status screen, shown while a remote has no player set or cannot reach it, says to hold a finger on the screen for two seconds to leave full screen or quit, and nothing came when one was held, since 0.11.5: the page came only over a theme. A panel with only its touch screen and no player had no way out on the screen itself. The status screen takes the held finger as a theme does and shows the same page, with Leave full screen, Quit the remote and Cancel.
+- **A remote's window answered nothing while it asked for its player.** A remote that cannot reach its player asks again five seconds after each try, for up to five seconds, and while it asked its window was not looked at, since 0.7.3: the F and Escape keys were answered seconds later, and a finger held then was counted late or not at all. The window is looked at through every try, and through the bringing of the player's theme while the status is on show, so a key is answered at once and a finger that is down or a page that is open stays as it is.
+- **The status screen's lines were cut at the window's edge.** A line wider than the screen ran off it, and the line on the held finger lost its end. A line goes on in the next, and no word is lost.
+
+### Diagnostics
+
+None new is needed: what a remote's own screen answers is not the Manager's to see. The remote's log says `a finger held: the way out is on the screen` and what was asked on the page, on the status screen as over a theme. The wiki's Troubleshooting row for a panel with no keyboard and no player stands as it is.
+
 ## [0.11.77] - 2026-12-07
 
 ### Added
