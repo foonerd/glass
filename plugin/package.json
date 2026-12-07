@@ -1,6 +1,6 @@
 {
   "name": "glass",
-  "version": "0.11.78",
+  "version": "0.11.79",
   "description": "Glass: VU meters, spectrum, turntables and reels on the player's display",
   "main": "index.js",
   "author": "foonerd; audio path from PeppyMeter Screensaver by 2aCD (original) and Just a Nerd",
@@ -34,6 +34,6 @@
       "amd64"
     ],
     "details": "Glass draws VU meters, spectrum analysers, turntables and tape decks on the player's display from PeppyMeter themes. It is a native display, one small binary, with no Python and no browser in the path. Glass replaces PeppyMeter Screensaver: only one of the two may be enabled.",
-    "changelog": "0.11.78 A remote with no player answers a held finger on its status screen, and its window answers while it asks for its player"
+    "changelog": "0.11.79 The page a held finger brings on a remote no longer plays or pauses the player"
   }
 }

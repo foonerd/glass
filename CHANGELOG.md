@@ -2,6 +2,16 @@
 
 All notable changes to Glass are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.79] - 2026-12-07
+
+### Fixed
+
+- **On a remote, the page a held finger brings played or paused the player.** A remote that does not draw the Glass interface plays or pauses its player at a touch of its picture. The page a finger held for two seconds brings took its touches, and that rule counted them all the same, since 0.11.4: the lift of the finger that opened the page, and every tap on the page, on a row or beside it, each played or paused the player. Leaving full screen or quitting a remote by touch could start the music or stop it. A touch the page takes is the page's alone; a tap on the picture plays or pauses as before.
+
+### Diagnostics
+
+None new is needed: the player's log says every play and pause as before, and the remote's log says what was asked on its page.
+
 ## [0.11.78] - 2026-12-07
 
 ### Fixed
