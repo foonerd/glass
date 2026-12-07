@@ -117,6 +117,12 @@ impl ExitTouch {
         self.hint_until.is_some_and(|until| now < until)
     }
 
+    /// Whether a finger is down and counted, or the page is open: what is
+    /// under it is not to change meanwhile.
+    pub fn busy(&self) -> bool {
+        self.page.is_some() || self.hold.is_some()
+    }
+
     /// Whether the picture has anything of this on it: the page, or the hint.
     pub fn drawing(&self, now: Instant) -> bool {
         self.open() || self.hint_showing(now)
@@ -589,6 +595,31 @@ mod tests {
 
     /// Leave full screen acts on the tap; Quit asks once more; Cancel and
     /// a tap beside the page shut it.
+    #[test]
+    fn a_finger_down_or_an_open_page_is_in_hand_and_nothing_else_is() {
+        let mut exit = ExitTouch::default();
+        let t0 = Instant::now();
+        assert!(!exit.busy(), "nothing touched");
+        exit.pointer(PointerKind::Down, 100, 100, t0, W, H);
+        assert!(exit.busy(), "a finger is down and counted");
+        exit.pointer(
+            PointerKind::Up,
+            100,
+            100,
+            t0 + Duration::from_millis(300),
+            W,
+            H,
+        );
+        assert!(!exit.busy(), "a tap is over at its lift");
+        exit.pointer(PointerKind::Down, 100, 100, t0, W, H);
+        assert!(exit.tick(t0 + HOLD));
+        assert!(exit.busy(), "the page is open");
+        exit.pointer(PointerKind::Up, 100, 100, t0 + HOLD, W, H);
+        assert!(exit.busy(), "and stays open after the lift that opened it");
+        tap(&mut exit, centre_of(Row::Cancel, false), t0 + HOLD);
+        assert!(!exit.busy(), "Cancel shuts it");
+    }
+
     #[test]
     fn the_rows_leave_full_screen_at_once_and_quit_after_a_question() {
         let t0 = Instant::now();

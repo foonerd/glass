@@ -13,6 +13,7 @@ use pane::{Anchor, Shown, Surface, WindowMode, WindowOptions};
 use std::process::ExitCode;
 
 use super::config::{Place, Player, RemoteConfig, ThemeChoice, WindowMode as ConfiguredMode};
+use super::exit;
 use super::gallery;
 use super::playhere;
 use super::RemoteApp;
@@ -604,10 +605,51 @@ fn host_font() -> Option<String> {
         .find(|p| std::path::Path::new(p).is_file())
 }
 
+/// A face of this machine's for the status screen, every style the same.
+fn status_fonts() -> Option<expose::Fonts> {
+    host_font().map(|path| {
+        expose::Fonts::load(&lead::FontFiles {
+            light: path.clone(),
+            regular: path.clone(),
+            bold: path.clone(),
+            digi: path.clone(),
+            italic: path.clone(),
+            fallback: path,
+        })
+    })
+}
+
+/// A status line as the lines it takes to stand whole within `max` pixels,
+/// packed word by word; `width_of` measures a text as it will be set. A
+/// line that fits is left as it is, an empty one stays an empty line, and a
+/// single word wider than the screen keeps a line of its own.
+fn wrapped(line: &str, max: u32, width_of: &dyn Fn(&str) -> u32) -> Vec<String> {
+    if width_of(line) <= max {
+        return vec![line.to_string()];
+    }
+    let mut out = Vec::new();
+    let mut current = String::new();
+    for word in line.split_whitespace() {
+        let candidate = if current.is_empty() {
+            word.to_string()
+        } else {
+            format!("{current} {word}")
+        };
+        if current.is_empty() || width_of(&candidate) <= max {
+            current = candidate;
+        } else {
+            out.push(std::mem::replace(&mut current, word.to_string()));
+        }
+    }
+    out.push(current);
+    out
+}
+
 /// The status screen: `lines` set in a face of this machine's when it has
 /// one, the first line larger as a title; in the built-in bitmap face
-/// otherwise.
-fn status_frame(lines: &[String]) -> expose::Frame {
+/// otherwise. A line wider than the screen goes on in the next, so none is
+/// cut at the edge.
+fn status_frame(lines: &[String], fonts: Option<&expose::Fonts>) -> expose::Frame {
     let (width, height) = (800u32, 480u32);
     let mut frame = expose::Frame {
         blend: expose::Blend::Normal,
@@ -618,53 +660,221 @@ fn status_frame(lines: &[String]) -> expose::Frame {
     for px in frame.rgba.as_chunks_mut::<4>().0 {
         *px = [18, 18, 18, 255];
     }
-    let fonts = host_font().map(|path| {
-        expose::Fonts::load(&lead::FontFiles {
-            light: path.clone(),
-            regular: path.clone(),
-            bold: path.clone(),
-            digi: path.clone(),
-            italic: path.clone(),
-            fallback: path,
-        })
-    });
+    let max = width - 120;
     let mut y = 120u32;
-    for (i, line) in lines.iter().enumerate() {
-        match &fonts {
-            Some(fonts) => {
-                let size = if i == 0 { 34 } else { 22 };
-                expose::draw_text_styled(
-                    &mut frame,
-                    &plot::Text {
-                        x: 60,
-                        y,
-                        style: lead::TextStyle::Regular,
-                        size,
-                        color: if i == 0 {
-                            [255, 255, 255]
-                        } else {
-                            [220, 220, 220]
-                        },
-                        max_width: width - 120,
-                        text: line.clone(),
-                        align: Default::default(),
-                        speed: 0.0,
-                        direction: Default::default(),
-                        loop_thirds: false,
-                        font_file: String::new(),
-                        box_as: String::new(),
-                    },
+    for (i, whole) in lines.iter().enumerate() {
+        let size = if i == 0 { 34 } else { 22 };
+        let width_of = |text: &str| -> u32 {
+            match fonts {
+                Some(fonts) => expose::render_text(
                     Some(fonts),
-                );
-                y += if i == 0 { 52 } else { 34 };
+                    lead::TextStyle::Regular,
+                    size,
+                    [0, 0, 0],
+                    text,
+                    0,
+                )
+                .map_or(0, |set| set.width),
+                None => expose::bitmap_line(text).width,
             }
-            None => {
-                expose::draw_text(&mut frame, 60, y, line);
-                y += 28;
+        };
+        for line in &wrapped(whole, max, &width_of) {
+            match fonts {
+                Some(fonts) => {
+                    expose::draw_text_styled(
+                        &mut frame,
+                        &plot::Text {
+                            x: 60,
+                            y,
+                            style: lead::TextStyle::Regular,
+                            size,
+                            color: if i == 0 {
+                                [255, 255, 255]
+                            } else {
+                                [220, 220, 220]
+                            },
+                            max_width: max,
+                            text: line.clone(),
+                            align: Default::default(),
+                            speed: 0.0,
+                            direction: Default::default(),
+                            loop_thirds: false,
+                            font_file: String::new(),
+                            box_as: String::new(),
+                        },
+                        Some(fonts),
+                    );
+                    y += if i == 0 { 52 } else { 34 };
+                }
+                None => {
+                    expose::draw_text(&mut frame, 60, y, line);
+                    y += 28;
+                }
             }
         }
     }
     frame
+}
+
+/// The status screen in the remote's window, between the tries for the
+/// player and during them: the status last shown, and the held finger's
+/// page over it. One for the remote's whole run, so a finger that is down
+/// or a page that is open when the remote asks again stays as it is.
+struct StatusView {
+    /// The status on show; none while a theme's picture stands in the window.
+    frame: Option<expose::Frame>,
+    /// A face of this machine's, looked for when the first status is shown.
+    fonts: std::cell::OnceCell<Option<expose::Fonts>>,
+    /// The page's face where the machine has none of its own.
+    plain: expose::Fonts,
+    /// The held finger, as on a theme: the status screen says to hold one,
+    /// and a panel with only its touch screen has no other way out of it.
+    exit: exit::ExitTouch,
+}
+
+impl StatusView {
+    fn new() -> Self {
+        Self {
+            frame: None,
+            fonts: std::cell::OnceCell::new(),
+            plain: expose::Fonts::default(),
+            exit: exit::ExitTouch::default(),
+        }
+    }
+
+    /// Show `lines` from here on; the frame's size.
+    fn set(&mut self, lines: &[String]) -> (u32, u32) {
+        let fonts = self.fonts.get_or_init(status_fonts);
+        let frame = status_frame(lines, fonts.as_ref());
+        let size = (frame.width, frame.height);
+        self.frame = Some(frame);
+        size
+    }
+
+    /// A theme takes the window: nothing of the status stays.
+    fn clear(&mut self) {
+        self.frame = None;
+        self.exit = exit::ExitTouch::default();
+    }
+
+    /// How long until the next look at the window: the page answers a
+    /// touch at once; the still screen need not.
+    fn pace(&self) -> Duration {
+        Duration::from_millis(if self.exit.busy() { 30 } else { 100 })
+    }
+
+    /// One look at the window: the status shown, the page over it while it
+    /// is open, the keys and the finger answered. The code to leave with
+    /// when the window was closed or cannot be drawn.
+    fn step(&mut self, app: &RemoteApp, surface: &mut Surface) -> Result<(), ExitCode> {
+        let Some(frame) = self.frame.as_ref() else {
+            return Ok(());
+        };
+        let _ = surface.fit_to(frame.width, frame.height);
+        if let Some(mode) = app.take_window_request() {
+            let _ = surface.set_mode(mode);
+        }
+        let now = Instant::now();
+        let whole = expose::Rect {
+            x: 0,
+            y: 0,
+            w: frame.width,
+            h: frame.height,
+        };
+        // The page over the status, on a copy of it while it is open.
+        let paged;
+        let picture = if self.exit.open() {
+            let mut over = frame.clone();
+            let fonts = self.fonts.get().and_then(Option::as_ref);
+            self.exit.draw(&mut over, fonts.unwrap_or(&self.plain), now);
+            paged = over;
+            &paged
+        } else {
+            frame
+        };
+        match surface.show(picture, &[whole]) {
+            Ok(Shown::Closed) => return Err(ExitCode::SUCCESS),
+            Ok(Shown::LeaveFullscreen) => {
+                let _ = surface.set_mode(WindowMode::Windowed);
+            }
+            Ok(Shown::EnterFullscreen) => {
+                let _ = surface.set_mode(WindowMode::Fullscreen);
+            }
+            Ok(_) => {}
+            Err(err) => {
+                eprintln!("glass: {err}");
+                return Err(ExitCode::from(1));
+            }
+        }
+        // Every touch is the page's or the hold's here: the status screen
+        // has nothing else to touch, and none is left for the theme that
+        // follows it.
+        for event in surface.take_pointer() {
+            let (_, ask) =
+                self.exit
+                    .pointer(event.kind, event.x, event.y, now, frame.width, frame.height);
+            match ask {
+                Some(exit::Ask::LeaveFullscreen) => {
+                    logline::say!(Info, "remotes", "the screen's page: leaving full screen");
+                    let _ = surface.set_mode(WindowMode::Windowed);
+                }
+                Some(exit::Ask::Quit) => {
+                    logline::say!(Info, "remotes", "the screen's page: quit");
+                    app.ask_quit();
+                }
+                None => {}
+            }
+        }
+        if self.exit.tick(now) {
+            logline::say!(
+                Info,
+                "remotes",
+                "a finger held: the way out is on the screen"
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Do `work`, which waits on the network, while the status screen stays
+/// served: its picture kept up, the keys and the held finger answered as
+/// they come. A remote with no player to reach asks for it again every few
+/// seconds, and until 0.11.78 its window answered nothing while it asked,
+/// up to five seconds of every ten: a finger held then was counted late or
+/// not at all, a key answered seconds later. With no status on show (no
+/// window yet, or a theme's last picture in it) the work is done in place,
+/// as before. `Err` when the window was closed or Quit was asked meanwhile,
+/// at once, the work left to end with the process; and when the settings
+/// changed, once the work is over: its answer was for settings that no
+/// longer stand.
+fn attended<T: Send + 'static>(
+    view: &mut StatusView,
+    app: &RemoteApp,
+    window: &mut Option<(WindowOptions, Surface)>,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, Outcome> {
+    let Some((_, surface)) = window.as_mut().filter(|_| view.frame.is_some()) else {
+        return Ok(work());
+    };
+    let generation = app.generation();
+    let worker = std::thread::spawn(work);
+    while !worker.is_finished() {
+        if let Err(code) = view.step(app, surface) {
+            return Err(Outcome::Exit(code));
+        }
+        if app.quit_asked() {
+            return Err(Outcome::Reload("quit asked"));
+        }
+        std::thread::sleep(view.pace());
+    }
+    let answer = match worker.join() {
+        Ok(answer) => answer,
+        Err(panic) => std::panic::resume_unwind(panic),
+    };
+    if app.generation() != generation {
+        return Err(Outcome::Reload("settings changed"));
+    }
+    Ok(answer)
 }
 
 /// Show `lines` until the window closes, the settings change, or `wait` passes.
@@ -672,6 +882,7 @@ fn status_screen(
     run: &Run,
     app: &Arc<RemoteApp>,
     window: &mut Option<(WindowOptions, Surface)>,
+    view: &mut StatusView,
     lines: &[String],
     wait: Option<Duration>,
 ) -> Outcome {
@@ -689,13 +900,7 @@ fn status_screen(
             "Hold a finger on the screen for two seconds to leave full screen or quit.".to_string(),
         );
     }
-    let frame = status_frame(&shown_lines);
-    let whole = expose::Rect {
-        x: 0,
-        y: 0,
-        w: frame.width,
-        h: frame.height,
-    };
+    let (width, height) = view.set(&shown_lines);
     // The window as the settings say, so the session that follows keeps it;
     // a development window is a movable one at the frame's size.
     let mut options = window_options_of(&app.config().display, "Glass Remote".to_string());
@@ -708,7 +913,7 @@ fn status_screen(
     let same = matches!(window.as_ref(), Some((known, _)) if *known == options);
     if show_window && !same {
         *window = None;
-        match Surface::open_with(frame.width, frame.height, &options) {
+        match Surface::open_with(width, height, &options) {
             Ok(surface) => {
                 note_window(app, &surface);
                 *window = Some((options, surface));
@@ -721,35 +926,22 @@ fn status_screen(
     }
     loop {
         if let Some((_, surface)) = window.as_mut() {
-            let _ = surface.fit_to(frame.width, frame.height);
-            if let Some(mode) = app.take_window_request() {
-                let _ = surface.set_mode(mode);
-            }
-            match surface.show(&frame, &[whole]) {
-                Ok(Shown::Closed) => return Outcome::Exit(ExitCode::SUCCESS),
-                Ok(Shown::LeaveFullscreen) => {
-                    let _ = surface.set_mode(WindowMode::Windowed);
-                }
-                Ok(Shown::EnterFullscreen) => {
-                    let _ = surface.set_mode(WindowMode::Fullscreen);
-                }
-                Ok(_) => {}
-                Err(err) => {
-                    eprintln!("glass: {err}");
-                    return Outcome::Exit(ExitCode::from(1));
-                }
+            if let Err(code) = view.step(app, surface) {
+                return Outcome::Exit(code);
             }
         }
         if app.generation() != generation {
             return Outcome::Reload("settings changed");
         }
+        // The next try: the window stays served through it (`attended`),
+        // so a finger that is down and a page that is open do not wait.
         if wait.is_some_and(|w| started.elapsed() >= w) {
             return Outcome::Reload("trying again");
         }
         if run.once {
             return Outcome::Exit(ExitCode::SUCCESS);
         }
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(view.pace());
     }
 }
 
@@ -1276,6 +1468,8 @@ pub fn remote_main(
         });
     }
     let mut window: Option<(WindowOptions, Surface)> = None;
+    // The status screen and its held finger, across the tries for the player.
+    let mut view = StatusView::new();
     // The gallery's ask that stood open on the face as a session ended,
     // for the one that begins.
     let mut standing: Option<(String, u32)> = None;
@@ -1351,6 +1545,7 @@ pub fn remote_main(
                 &run,
                 &app,
                 &mut window,
+                &mut view,
                 &[
                     "Glass Remote".to_string(),
                     String::new(),
@@ -1379,7 +1574,17 @@ pub fn remote_main(
             };
             s.host = player.host.clone();
         });
-        let (beacon, unreached) = Beacon::ask_manager(&player.host, player.manager_port);
+        let asked = {
+            let (host, port) = (player.host.clone(), player.manager_port);
+            attended(&mut view, &app, &mut window, move || {
+                Beacon::ask_manager(&host, port)
+            })
+        };
+        let (beacon, unreached) = match asked {
+            Ok(answer) => answer,
+            Err(Outcome::Exit(code)) => return code,
+            Err(Outcome::Reload(_)) => continue,
+        };
         let page = page_port
             .map(|port| page_url(&player.host, player.manager_port, port))
             .unwrap_or_default();
@@ -1393,6 +1598,7 @@ pub fn remote_main(
                 &run,
                 &app,
                 &mut window,
+                &mut view,
                 &[
                     format!("Glass Remote: {}", player.host),
                     String::new(),
@@ -1501,10 +1707,23 @@ pub fn remote_main(
         app.set_phase("syncing");
         let home = cache_dir.join(beacon.address().replace([':', '/'], "_"));
         let player_http = beacon.player_url();
-        let mut sync = Sync::new(&home, &beacon.manager_url(), &player_http);
+        let sync = Sync::new(&home, &beacon.manager_url(), &player_http);
         let mut config_version = String::new();
         let mut settings_mark = None;
-        let theme = match sync.run_with(&choice) {
+        let brought = {
+            let choice = choice.clone();
+            let mut sync = sync;
+            attended(&mut view, &app, &mut window, move || {
+                let synced = sync.run_with(&choice);
+                (sync, synced)
+            })
+        };
+        let (sync, synced) = match brought {
+            Ok(answer) => answer,
+            Err(Outcome::Exit(code)) => return code,
+            Err(Outcome::Reload(_)) => continue,
+        };
+        let theme = match synced {
             Ok(synced) => {
                 config_version = synced.version.clone();
                 settings_mark = Some(synced.mark.clone());
@@ -1568,6 +1787,7 @@ pub fn remote_main(
                         &run,
                         &app,
                         &mut window,
+                        &mut view,
                         &[
                             format!("Glass Remote: {}", beacon.name),
                             String::new(),
@@ -1705,6 +1925,7 @@ pub fn remote_main(
         remote.offer_player_page(config.player_page, shown);
         let mut no_face = None;
         let face_here = if shown { &mut *face } else { &mut no_face };
+        view.clear();
         match session(&run, Some(&mut remote), &mut window, face_here) {
             Outcome::Exit(code) => return code,
             Outcome::Reload(why) => {
@@ -1792,5 +2013,47 @@ mod steps_tests {
             !takes_steps("") && !takes_steps("a release"),
             "a player that names no release is not sent the word"
         );
+    }
+}
+
+#[cfg(test)]
+mod status_lines {
+    use super::wrapped;
+
+    // A face of fixed pitch stands in: ten pixels a character.
+    fn ten(text: &str) -> u32 {
+        text.chars().count() as u32 * 10
+    }
+
+    #[test]
+    fn a_line_wider_than_the_screen_goes_on_in_the_next_and_loses_no_word() {
+        let hint = "Hold a finger on the screen for two seconds to leave full screen or quit.";
+        let lines = wrapped(hint, 680, &ten);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(
+            lines.iter().all(|l| ten(l) <= 680),
+            "none is wider: {lines:?}"
+        );
+        assert_eq!(lines.join(" "), hint, "every word, in its order");
+    }
+
+    #[test]
+    fn a_line_that_fits_is_left_as_it_is() {
+        assert_eq!(
+            wrapped("  Settings: http://a.b:5583/", 680, &ten),
+            vec!["  Settings: http://a.b:5583/"]
+        );
+        assert_eq!(
+            wrapped("", 680, &ten),
+            vec![""],
+            "an empty line stays a line"
+        );
+    }
+
+    #[test]
+    fn a_word_wider_than_the_screen_keeps_a_line_of_its_own() {
+        let long = "x".repeat(90);
+        let lines = wrapped(&format!("see {long} there"), 680, &ten);
+        assert_eq!(lines, vec!["see".to_string(), long, "there".to_string()]);
     }
 }
