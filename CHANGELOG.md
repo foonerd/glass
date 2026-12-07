@@ -2,6 +2,16 @@
 
 All notable changes to Glass are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.80] - 2026-12-07
+
+### Changed
+
+- **The page a held finger brings on a remote offers the window's other state.** Its first row is **Go full screen** while the remote's window is not full screen and **Leave full screen** while it is. It said Leave full screen in both, which did nothing in a window, so a remote with no keyboard could leave full screen on its screen and not come back to it. Go full screen takes the screen as the F key does, for this run; the Display setting on the remote's page decides how the next start opens, as before. A frameless window counts as not full screen. The words on the screen follow the same state, along a theme's bottom after a start and on the status screen: hold a finger "to go full screen or quit" in a window, "to leave full screen or quit" on the whole screen. Asked on the forum, for a remote with only its touch screen.
+
+### Diagnostics
+
+None new is needed: the remote's log says `the screen's page: going full screen` beside `leaving full screen`, and the wiki's Remotes page and its Troubleshooting row name the row by the window's state.
+
 ## [0.11.79] - 2026-12-07
 
 ### Fixed
