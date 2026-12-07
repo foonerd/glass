@@ -1,6 +1,6 @@
 {
   "name": "glass",
-  "version": "0.11.76",
+  "version": "0.11.77",
   "description": "Glass: VU meters, spectrum, turntables and reels on the player's display",
   "main": "index.js",
   "author": "foonerd; audio path from PeppyMeter Screensaver by 2aCD (original) and Just a Nerd",
@@ -34,6 +34,6 @@
       "amd64"
     ],
     "details": "Glass draws VU meters, spectrum analysers, turntables and tape decks on the player's display from PeppyMeter themes. It is a native display, one small binary, with no Python and no browser in the path. Glass replaces PeppyMeter Screensaver: only one of the two may be enabled.",
-    "changelog": "0.11.76 On DSD the meters keep step with the sound and no longer stop after a few minutes, every hop is shown with its sound whatever the player writes, and the Status tab says why what plays is not measured"
+    "changelog": "0.11.77 The Manager's System tab shuts the player down: a third button beside the reboot and the backend's restart, asking first with the player's name"
   }
 }

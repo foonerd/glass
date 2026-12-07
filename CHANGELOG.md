@@ -2,6 +2,20 @@
 
 All notable changes to Glass are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.77] - 2026-12-07
+
+### Added
+
+- **Shut down the player, on the Manager's System tab.** The player's panel has a third button beside Restart the backend and Reboot the player. It asks first, and the question names the player, since the wrong tab among many Managers is the mistake to stop. The player is then shut down through the backend's own call, as the Volumio menu's Shutdown and the face's Power off do. The page says the player is shutting down and, once the player no longer answers, that it is off and starts again only at the player itself, by its power button or its power supply; it does not wait for it. A player that still answers after ten minutes did not go down, and the panel's own words return. In all eleven languages. Asked on the forum, for the maintenance of many players in a row.
+
+### Changed
+
+- **The Manager's API.** `POST /api/system/shutdown` beside `POST /api/system/reboot` and `POST /api/system/restart-backend`: 202 with `{ "ok": true, "shuttingDown": true }`, the shutdown a second and a half after the answer; 500 `no-shutdown` where the backend offers no such call.
+
+### Diagnostics
+
+None new is needed: the button says on the page what it does and what follows, and a player that is off answers no check. The wiki's Manager page says the three buttons, its API page the three routes.
+
 ## [0.11.76] - 2026-12-06
 
 ### Fixed
