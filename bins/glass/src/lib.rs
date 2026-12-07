@@ -2052,6 +2052,9 @@ fn session(
                 // sees the touch: a finger held still for two seconds opens
                 // the display's own page, and while it is open every touch
                 // is the page's. Nothing of it on the player's own screen.
+                // A lift the page took is the page's alone: not the touch
+                // on a remote that plays or pauses the player.
+                let mut page_lift = false;
                 if let Some(remote) = remote.as_deref() {
                     let now = Instant::now();
                     if !events.is_empty() {
@@ -2080,6 +2083,9 @@ fn session(
                                 remote.app.ask_quit();
                             }
                             None => {}
+                        }
+                        if taken && event.kind == PointerKind::Up {
+                            page_lift = true;
                         }
                         !taken
                     });
@@ -2300,8 +2306,9 @@ fn session(
                         }
                     }
                     Shown::Touched => {
-                        if acted {
-                            // A control took the touch.
+                        if acted || page_lift {
+                            // A control took the touch, or the remote's
+                            // own page by a held finger did.
                         } else if remote.is_some() && !dismiss && !remote_face {
                             // A touch on a remote plays or pauses the player.
                             if let Some(remote) = remote.as_deref() {
