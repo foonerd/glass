@@ -1172,13 +1172,19 @@ class Manager {
       });
     };
 
-    // The player itself, from the System tab's top: a reboot through the
-    // backend's own call, or a restart of the backend alone. Asked on the
-    // forum for a player with no keyboard at hand.
+    // The player itself, from the System tab's top: a reboot or a shutdown
+    // through the backend's own calls, or a restart of the backend alone.
+    // Asked on the forum for a player with no keyboard at hand, and for the
+    // maintenance of many players in a row.
     app.post('/api/system/reboot', wrap(async function (req, res) {
       const result = self.plugin.rebootPlayer();
       if (result && result.error) return res.status(500).json(result);
       res.status(202).json({ ok: true, rebooting: true });
+    }));
+    app.post('/api/system/shutdown', wrap(async function (req, res) {
+      const result = self.plugin.shutdownPlayer();
+      if (result && result.error) return res.status(500).json(result);
+      res.status(202).json({ ok: true, shuttingDown: true });
     }));
     app.post('/api/system/restart-backend', wrap(async function (req, res) {
       self.plugin.restartBackend();

@@ -1671,7 +1671,7 @@
       <div class="panel" id="sys-panel">
         <div class="row" style="justify-content:space-between">
           <h2 id="sys-title" style="margin:0"></h2>
-          <div class="row"><button class="small" id="btn-sys-restart"></button><button class="small" id="btn-sys-reboot"></button></div>
+          <div class="row"><button class="small" id="btn-sys-restart"></button><button class="small" id="btn-sys-reboot"></button><button class="small" id="btn-sys-shutdown"></button></div>
         </div>
         <div class="help" id="sys-help" style="margin-top:8px"></div>
       </div>
@@ -2292,6 +2292,7 @@
         $('sys-title').textContent = t('MANAGER_SYS_TITLE');
         $('btn-sys-reboot').textContent = t('MANAGER_SYS_REBOOT');
         $('btn-sys-restart').textContent = t('MANAGER_SYS_RESTART');
+        $('btn-sys-shutdown').textContent = t('MANAGER_SYS_SHUTDOWN');
         $('sys-help').textContent = t('MANAGER_SYS_HELP');
         $('upd-title').textContent = t('MANAGER_UPD_TITLE');
         $('btn-upd-check').textContent = t('MANAGER_UPD_CHECK');
@@ -5319,20 +5320,34 @@
         setTimeout(tick, 400);
       }
 
-      // The player itself: a reboot, or the backend alone started again.
-      // Each asks first; then the page says so and follows the player down
-      // and back, reloading itself when the Manager answers again.
-      function followPlayer(waiting) {
+      // The player itself: a reboot, the backend alone started again, or a
+      // shutdown. Each asks first; then the page says so and follows the
+      // player down. After a reboot or a restart it follows it back too,
+      // reloading itself when the Manager answers again. After a shutdown
+      // nothing comes back by itself: with `off`, the words for a player
+      // that is off, the page says them once the player has not answered
+      // twice in a row, and asks no more. A player that still answers after
+      // ten minutes did not go down, and the panel's own words return.
+      function followPlayer(waiting, off) {
         $('sys-help').textContent = waiting;
-        var gone = false; var started = Date.now();
+        var gone = 0; var started = Date.now();
         var look = function () {
           if (Date.now() - started > 10 * 60 * 1000) { $('sys-help').textContent = t('MANAGER_SYS_HELP'); return; }
           fetch('/api/status', { cache: 'no-store' }).then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
-            .then(function () { if (gone) { location.reload(); } else { setTimeout(look, 3000); } })
-            .catch(function () { gone = true; setTimeout(look, 3000); });
+            .then(function () { if (off) { gone = 0; setTimeout(look, 3000); } else if (gone) { location.reload(); } else { setTimeout(look, 3000); } })
+            .catch(function () { gone += 1; if (off && gone >= 2) { $('sys-help').textContent = off; return; } setTimeout(look, 3000); });
         };
         setTimeout(look, 3000);
       }
+      $('btn-sys-shutdown').onclick = function () {
+        // The confirm names the player: the wrong tab among many Managers
+        // is the mistake to stop here.
+        var name = (state.status && state.status.hostname) || location.hostname;
+        confirmDialog(t('MANAGER_SYS_SHUTDOWN_TITLE'), t('MANAGER_SYS_SHUTDOWN_MSG').replace('{name}', name), t('MANAGER_SYS_SHUTDOWN')).then(function (ok) {
+          if (!ok) return;
+          api('POST', '/api/system/shutdown').then(function () { followPlayer(t('MANAGER_SYS_SHUTTING'), t('MANAGER_SYS_OFF')); }).catch(function (e) { toast(e.message, 'error'); });
+        });
+      };
       $('btn-sys-reboot').onclick = function () {
         confirmDialog(t('MANAGER_SYS_REBOOT_TITLE'), t('MANAGER_SYS_REBOOT_MSG'), t('MANAGER_SYS_REBOOT')).then(function (ok) {
           if (!ok) return;

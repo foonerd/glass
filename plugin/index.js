@@ -7700,6 +7700,22 @@ Glass.prototype.rebootPlayer = function () {
     }
 };
 
+// The player shut down from the Manager's System tab, through the backend's
+// own call, as the Volumio menu's Shutdown and the face's Power off do: no
+// command of our own, no permission beyond the plugin's. The answer goes out
+// first; the player starts again only at the player itself.
+Glass.prototype.shutdownPlayer = function () {
+    var self = this;
+    self.logger.info(id + 'system: shutting the player down, asked on the Manager');
+    try {
+        if (!self.commandRouter || typeof self.commandRouter.shutdown !== 'function') { return { error: 'no-shutdown', message: 'the backend offers no shutdown call' }; }
+        setTimeout(function () { try { self.commandRouter.shutdown(); } catch (e) { self.logger.error(id + 'system: shutdown: ' + (e && e.message ? e.message : e)); } }, 1500);
+        return { ok: true };
+    } catch (e) {
+        return { error: 'shutdown', message: e && e.message ? e.message : String(e) };
+    }
+};
+
 // What the status page shows about the plugin and the display.
 // The fonts as the Status tab says them: each style's kind and name, and
 // how many fonts were uploaded; no checksums, this is read often.
