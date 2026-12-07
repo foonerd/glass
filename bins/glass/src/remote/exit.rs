@@ -1,9 +1,11 @@
 //! The way out of a remote by touch alone. A finger held still for two
 //! seconds anywhere on the picture opens a page of the display's own, over
-//! everything, with Leave full screen, Quit the remote and Cancel: for a
-//! panel with only its touch screen, whatever the theme shows, whether or
-//! not the Glass interface is on, and with no other device at hand for the
-//! settings page. Nothing of it on the player's own screen.
+//! everything, with the window's other state (Go full screen from a
+//! window, Leave full screen from the whole screen), Quit the remote and
+//! Cancel: for a panel with only its touch screen, whatever the theme
+//! shows, whether or not the Glass interface is on, and with no other
+//! device at hand for the settings page. Nothing of it on the player's own
+//! screen.
 
 use std::time::{Duration, Instant};
 
@@ -21,6 +23,8 @@ const SLIP: i32 = 12;
 pub enum Ask {
     /// The window leaves full screen, the remote still showing.
     LeaveFullscreen,
+    /// The window takes the whole screen, as the F key has it.
+    EnterFullscreen,
     /// The remote leaves this screen.
     Quit,
 }
@@ -42,8 +46,16 @@ struct Page {
 
 /// How long the hint at the bottom of the picture stays after a start.
 pub const HINT_FOR: Duration = Duration::from_secs(10);
-/// The hint's words, on the picture and on the status screen.
-pub const HINT: &str = "Hold a finger on the screen for two seconds to leave full screen or quit";
+/// The hint's words, on the picture and on the status screen, for a window
+/// that is full screen or one that is not: what the page's first row will
+/// offer.
+pub fn hint(full: bool) -> &'static str {
+    if full {
+        "Hold a finger on the screen for two seconds to leave full screen or quit"
+    } else {
+        "Hold a finger on the screen for two seconds to go full screen or quit"
+    }
+}
 
 /// The hold and the page, between frames.
 #[derive(Debug, Default)]
@@ -57,18 +69,27 @@ pub struct ExitTouch {
     /// The hint at the bottom of the picture, until: for the first seconds
     /// after the remote starts, and gone at the first touch.
     hint_until: Option<Instant>,
+    /// Whether the window is full screen, as the display last said: the
+    /// first row offers the other state, and the hint names it. A
+    /// frameless window is not full screen.
+    full: bool,
 }
 
-/// The page's rows, from the top, and the header above them.
-fn rows(asking: bool) -> &'static [(Row, &'static str)] {
-    if asking {
-        &[(Row::Quit, "Quit"), (Row::Cancel, "Cancel")]
-    } else {
-        &[
+/// The page's rows, from the top, with their words: the first names the
+/// state the window is not in. As many rows whichever that is.
+fn rows(asking: bool, full: bool) -> &'static [(Row, &'static str)] {
+    match (asking, full) {
+        (true, _) => &[(Row::Quit, "Quit"), (Row::Cancel, "Cancel")],
+        (false, true) => &[
             (Row::Window, "Leave full screen"),
             (Row::Quit, "Quit the remote"),
             (Row::Cancel, "Cancel"),
-        ]
+        ],
+        (false, false) => &[
+            (Row::Window, "Go full screen"),
+            (Row::Quit, "Quit the remote"),
+            (Row::Cancel, "Cancel"),
+        ],
     }
 }
 
@@ -77,7 +98,7 @@ fn layout(w: u32, h: u32, asking: bool) -> (i32, i32, u32, u32, u32, u32) {
     let row_h = (h / 9).clamp(36, 96);
     let header = row_h * 3 / 4;
     let pad = row_h / 4;
-    let n = rows(asking).len() as u32;
+    let n = rows(asking, false).len() as u32;
     let box_w = (w * 3 / 5).clamp(220, 640).min(w);
     let box_h = header + n * row_h + (n + 2) * pad;
     let x = (w as i32 - box_w as i32) / 2;
@@ -93,7 +114,7 @@ fn row_at(x: i32, y: i32, w: u32, h: u32, asking: bool) -> Option<Row> {
         return None;
     }
     let mut top = by + header as i32 + pad;
-    for (row, _) in rows(asking) {
+    for (row, _) in rows(asking, false) {
         if y >= top && y < top + row_h as i32 {
             return Some(*row);
         }
@@ -111,6 +132,11 @@ impl ExitTouch {
     /// started anew within the first seconds keeps showing it.
     pub fn hint_until_at(&mut self, until: Instant) {
         self.hint_until = Some(until);
+    }
+
+    /// The window's state, said by the display at every look at it.
+    pub fn window_full(&mut self, full: bool) {
+        self.full = full;
     }
 
     pub fn hint_showing(&self, now: Instant) -> bool {
@@ -172,7 +198,12 @@ impl ExitTouch {
                     match row {
                         Some(Row::Window) => {
                             self.page = None;
-                            return (true, Some(Ask::LeaveFullscreen));
+                            let ask = if self.full {
+                                Ask::LeaveFullscreen
+                            } else {
+                                Ask::EnterFullscreen
+                            };
+                            return (true, Some(ask));
                         }
                         Some(Row::Quit) if !page.asking => page.asking = true,
                         Some(Row::Quit) => {
@@ -228,7 +259,7 @@ impl ExitTouch {
     pub fn draw(&self, frame: &mut Frame, fonts: &Fonts, now: Instant) {
         let Some(page) = self.page.as_ref() else {
             if self.hint_showing(now) {
-                draw_hint(frame, fonts);
+                draw_hint(frame, fonts, self.full);
             }
             return;
         };
@@ -256,7 +287,7 @@ impl ExitTouch {
             ui::blit(frame, &line, x, y, 255);
         }
         let mut top = by + header as i32 + pad as i32;
-        for (row, label) in rows(page.asking) {
+        for (row, label) in rows(page.asking, self.full) {
             let lit = page.pressed == Some(*row);
             let colour = match (row, lit) {
                 (Row::Quit, true) if page.asking => [170, 40, 40, 255],
@@ -290,12 +321,12 @@ fn words(fonts: &Fonts, style: TextStyle, size: u32, ink: [u8; 3], text: &str) -
 }
 
 /// The hint: a dark strip along the bottom of the picture with the words.
-fn draw_hint(frame: &mut Frame, fonts: &Fonts) {
+fn draw_hint(frame: &mut Frame, fonts: &Fonts, full: bool) {
     let (w, h) = (frame.width, frame.height);
     let strip = (h / 12).clamp(28, 72);
     let size = (strip * 2 / 5).max(12);
     ui::fill(frame, 0, h as i32 - strip as i32, w, strip, [0, 0, 0, 170]);
-    if let Some(line) = words(fonts, TextStyle::Regular, size, [235, 235, 235], HINT) {
+    if let Some(line) = words(fonts, TextStyle::Regular, size, [235, 235, 235], hint(full)) {
         let x = (w as i32 - line.width as i32) / 2;
         let y = h as i32 - strip as i32 + (strip as i32 - line.height as i32) / 2;
         ui::blit(frame, &line, x, y, 255);
@@ -545,7 +576,10 @@ mod tests {
     fn centre_of(row: Row, asking: bool) -> (i32, i32) {
         let (bx, by, bw, _, row_h, header) = layout(W, H, asking);
         let pad = (row_h / 4) as i32;
-        let index = rows(asking).iter().position(|(r, _)| *r == row).unwrap() as i32;
+        let index = rows(asking, false)
+            .iter()
+            .position(|(r, _)| *r == row)
+            .unwrap() as i32;
         (
             bx + bw as i32 / 2,
             by + header as i32 + pad + index * (row_h as i32 + pad) + row_h as i32 / 2,
@@ -621,17 +655,41 @@ mod tests {
     }
 
     #[test]
-    fn the_rows_leave_full_screen_at_once_and_quit_after_a_question() {
+    fn the_first_row_asks_for_the_windows_other_state_and_quit_asks_first() {
         let t0 = Instant::now();
         let mut exit = ExitTouch::default();
+        // In a window, as a remote not told otherwise is: the whole screen.
+        assert_eq!(rows(false, false)[0], (Row::Window, "Go full screen"));
         exit.pointer(PointerKind::Down, 10, 10, t0, W, H);
         exit.tick(t0 + HOLD);
         exit.pointer(PointerKind::Up, 10, 10, t0 + HOLD, W, H);
         assert_eq!(
             tap(&mut exit, centre_of(Row::Window, false), t0),
+            (true, Some(Ask::EnterFullscreen))
+        );
+        assert!(!exit.open(), "the page shuts with the ask");
+
+        // On the whole screen: a window again. The state is read at the
+        // tap, so a window that changed while the page stood open is asked
+        // for its other state as it is then.
+        assert_eq!(rows(false, true)[0], (Row::Window, "Leave full screen"));
+        exit.pointer(PointerKind::Down, 10, 10, t0, W, H);
+        exit.tick(t0 + HOLD);
+        exit.pointer(PointerKind::Up, 10, 10, t0 + HOLD, W, H);
+        exit.window_full(true);
+        assert_eq!(
+            tap(&mut exit, centre_of(Row::Window, false), t0),
             (true, Some(Ask::LeaveFullscreen))
         );
         assert!(!exit.open(), "the page shuts with the ask");
+        exit.window_full(false);
+        assert_eq!(
+            rows(false, false).len(),
+            rows(false, true).len(),
+            "the page is laid out the same in both"
+        );
+        assert!(hint(true).ends_with("to leave full screen or quit"));
+        assert!(hint(false).ends_with("to go full screen or quit"));
 
         exit.pointer(PointerKind::Down, 10, 10, t0, W, H);
         exit.tick(t0 + HOLD);

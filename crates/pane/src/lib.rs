@@ -625,6 +625,12 @@ impl Surface {
         Ok(())
     }
 
+    /// Whether the window is full screen, as the window system has it: a
+    /// bordered or a frameless window is not.
+    pub fn fullscreen(&self) -> bool {
+        self.canvas.window().fullscreen_state() != FullscreenType::Off
+    }
+
     /// Keep a pointer event in frame pixels: the frame's offset comes off,
     /// and the scale a fitted or a smaller-shown frame took.
     fn push_pointer(&mut self, kind: PointerKind, x: i32, y: i32) {

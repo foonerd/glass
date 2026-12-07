@@ -1915,6 +1915,8 @@ fn session(
                         eprintln!("glass: window: {err}");
                     }
                 }
+                // The held finger's page and hint name the window's other state.
+                exit.window_full(window.fullscreen());
                 // The player's word for its screen; a remote may have its own.
                 let blurred = match remote.as_deref() {
                     Some(remote) => remote.backdrop_wanted(skin.run.backdrop),
@@ -2077,6 +2079,14 @@ fn session(
                                     "the screen's page: leaving full screen"
                                 );
                                 remote.app.request_window(WindowMode::Windowed);
+                            }
+                            Some(remote::exit::Ask::EnterFullscreen) => {
+                                logline::say!(
+                                    Info,
+                                    "remotes",
+                                    "the screen's page: going full screen"
+                                );
+                                remote.app.request_window(WindowMode::Fullscreen);
                             }
                             Some(remote::exit::Ask::Quit) => {
                                 logline::say!(Info, "remotes", "the screen's page: quit");

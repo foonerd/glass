@@ -723,6 +723,11 @@ fn status_frame(lines: &[String], fonts: Option<&expose::Fonts>) -> expose::Fram
 struct StatusView {
     /// The status on show; none while a theme's picture stands in the window.
     frame: Option<expose::Frame>,
+    /// Its lines as the remote said them, without the line on the held finger.
+    lines: Vec<String>,
+    /// The window's state the line on the held finger was set for, full
+    /// screen or not; none where there is no window and no such line.
+    hinted: Option<bool>,
     /// A face of this machine's, looked for when the first status is shown.
     fonts: std::cell::OnceCell<Option<expose::Fonts>>,
     /// The page's face where the machine has none of its own.
@@ -736,16 +741,31 @@ impl StatusView {
     fn new() -> Self {
         Self {
             frame: None,
+            lines: Vec::new(),
+            hinted: None,
             fonts: std::cell::OnceCell::new(),
             plain: expose::Fonts::default(),
             exit: exit::ExitTouch::default(),
         }
     }
 
-    /// Show `lines` from here on; the frame's size.
-    fn set(&mut self, lines: &[String]) -> (u32, u32) {
+    /// Show `lines` from here on, and under them how to leave by a held
+    /// finger, for a window that is full screen or one that is not
+    /// (`hinted`; none where there is no window); the frame's size.
+    fn set(&mut self, lines: &[String], hinted: Option<bool>) -> (u32, u32) {
+        self.lines = lines.to_vec();
+        self.hinted = hinted;
+        self.render()
+    }
+
+    /// The frame of the lines as they stand; its size.
+    fn render(&mut self) -> (u32, u32) {
+        let mut shown = self.lines.clone();
+        if let Some(full) = self.hinted {
+            shown.push(format!("{}.", exit::hint(full)));
+        }
         let fonts = self.fonts.get_or_init(status_fonts);
-        let frame = status_frame(lines, fonts.as_ref());
+        let frame = status_frame(&shown, fonts.as_ref());
         let size = (frame.width, frame.height);
         self.frame = Some(frame);
         size
@@ -767,13 +787,24 @@ impl StatusView {
     /// is open, the keys and the finger answered. The code to leave with
     /// when the window was closed or cannot be drawn.
     fn step(&mut self, app: &RemoteApp, surface: &mut Surface) -> Result<(), ExitCode> {
+        if self.frame.is_none() {
+            return Ok(());
+        }
+        if let Some(mode) = app.take_window_request() {
+            let _ = surface.set_mode(mode);
+        }
+        // The page's first row and the line on the held finger name the
+        // window's other state, as the window is at this look.
+        let full = surface.fullscreen();
+        self.exit.window_full(full);
+        if self.hinted.is_some_and(|was| was != full) {
+            self.hinted = Some(full);
+            self.render();
+        }
         let Some(frame) = self.frame.as_ref() else {
             return Ok(());
         };
         let _ = surface.fit_to(frame.width, frame.height);
-        if let Some(mode) = app.take_window_request() {
-            let _ = surface.set_mode(mode);
-        }
         let now = Instant::now();
         let whole = expose::Rect {
             x: 0,
@@ -817,6 +848,10 @@ impl StatusView {
                 Some(exit::Ask::LeaveFullscreen) => {
                     logline::say!(Info, "remotes", "the screen's page: leaving full screen");
                     let _ = surface.set_mode(WindowMode::Windowed);
+                }
+                Some(exit::Ask::EnterFullscreen) => {
+                    logline::say!(Info, "remotes", "the screen's page: going full screen");
+                    let _ = surface.set_mode(WindowMode::Fullscreen);
                 }
                 Some(exit::Ask::Quit) => {
                     logline::say!(Info, "remotes", "the screen's page: quit");
@@ -892,15 +927,6 @@ fn status_screen(
     let generation = app.generation();
     let started = Instant::now();
     let show_window = crate::screen_available() && !run.headless;
-    // On the screen the status says how to leave it, for a panel with only
-    // its touch screen.
-    let mut shown_lines = lines.to_vec();
-    if show_window {
-        shown_lines.push(
-            "Hold a finger on the screen for two seconds to leave full screen or quit.".to_string(),
-        );
-    }
-    let (width, height) = view.set(&shown_lines);
     // The window as the settings say, so the session that follows keeps it;
     // a development window is a movable one at the frame's size.
     let mut options = window_options_of(&app.config().display, "Glass Remote".to_string());
@@ -911,6 +937,13 @@ fn status_screen(
         options.title = "Glass dev".to_string();
     }
     let same = matches!(window.as_ref(), Some((known, _)) if *known == options);
+    // On the screen the status says how to leave it, for a panel with only
+    // its touch screen: by the window as it is, or as it is about to open.
+    let hinted = show_window.then(|| match window.as_ref() {
+        Some((_, surface)) if same => surface.fullscreen(),
+        _ => options.mode == WindowMode::Fullscreen,
+    });
+    let (width, height) = view.set(lines, hinted);
     if show_window && !same {
         *window = None;
         match Surface::open_with(width, height, &options) {
