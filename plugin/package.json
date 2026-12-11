@@ -1,6 +1,6 @@
 {
   "name": "glass",
-  "version": "0.11.80",
+  "version": "0.11.81",
   "description": "Glass: VU meters, spectrum, turntables and reels on the player's display",
   "main": "index.js",
   "author": "foonerd; audio path from PeppyMeter Screensaver by 2aCD (original) and Just a Nerd",
@@ -34,6 +34,6 @@
       "amd64"
     ],
     "details": "Glass draws VU meters, spectrum analysers, turntables and tape decks on the player's display from PeppyMeter themes. It is a native display, one small binary, with no Python and no browser in the path. Glass replaces PeppyMeter Screensaver: only one of the two may be enabled.",
-    "changelog": "0.11.80 The page a held finger brings on a remote offers Go full screen from a window and Leave full screen from the whole screen"
+    "changelog": "0.11.81 /volume1/development/projects/volumio/repos/project-glass/glass-journal/cases/2026-12-11-sheet-says-the-look/cut-81/note.txt"
   }
 }

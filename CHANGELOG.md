@@ -2,6 +2,16 @@
 
 All notable changes to Glass are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.81] - 2026-12-11
+
+### Fixed
+
+- **The status sheet said Today for the forecast's hours views, and did not read a look's own keys.** The glass-evo section's Forecast row named the week or Today and nothing else: with the forecast set to the next 24 hours it said Today. It names each view by its own words. The same section read the forecast's view, whether the skies move, When the player stops and the burn-in guard from your own settings alone, where the screen also takes them from the look chosen and from what the theme on show brings: a look of your own that sets one of them was reported as the built-in look has it. The section reads them as the screen composes them, as it did the buttons and the arrows, and Find a problem reads the same facts.
+
+### Diagnostics
+
+The sheet's own rows were the diagnostic at fault; none new is needed.
+
 ## [0.11.80] - 2026-12-07
 
 ### Changed
