@@ -50,7 +50,7 @@ test('the glass-evo section carries the component, the owner, the views, the loo
   assert.strictEqual(s.buttons, true, 'the buttons show unless a key says off');
   assert.strictEqual(s.motion, true, 'the skies move unless the setting says off');
   assert.strictEqual(s.smallBoard, false);
-  assert.deepStrictEqual(s.weather, { on: true, place: 'Bergen, Vestland, Norway', unit: 'C', span: 'week', readingAgeS: 900, error: '', source: 'MET Norway', firstError: 'ENETUNREACH' }, 'the source that served the reading, and what the first said');
+  assert.deepStrictEqual(s.weather, { on: true, place: 'Bergen, Vestland, Norway', unit: 'C', span: 'week', today: 'none', now: false, readingAgeS: 900, error: '', source: 'MET Norway', firstError: 'ENETUNREACH' }, 'the source that served the reading, and what the first said');
   assert.deepStrictEqual(s.problems, []);
 });
 
@@ -85,6 +85,16 @@ test('the look is read as the face composes it: the user\'s over the theme\'s ov
   assert.deepStrictEqual(of({}, { 'idle.guard': 'on', 'idle.guard.px': '40' }, { 'idle.guard.every': '5' }).guard, { on: true, px: 16, every: 5 }, 'held to the face\'s bounds');
   assert.deepStrictEqual(of({ 'idle.guard': 'off', 'idle.guard.px': '6px' }, { 'idle.guard': 'on', 'idle.guard.px': '9' }).guard, { on: false, px: 9, every: 3 }, 'no number, no change');
   assert.deepStrictEqual(of({}).guard, { on: false, px: 6, every: 3 });
+  // Today's place with the week, through the same layers, and whether the
+  // reading holds the temperature now it needs.
+  assert.strictEqual(of({}).weather.today, 'none');
+  assert.strictEqual(of({ 'weather.week.today': 'Lead' }).weather.today, 'lead');
+  assert.strictEqual(of({}, { 'weather.week.today': 'line' }).weather.today, 'line', 'a look\'s own');
+  assert.strictEqual(of({ 'weather.week.today': 'first' }, { 'weather.week.today': 'column' }).weather.today, 'column', 'a word the face does not take leaves what stood');
+  const read = function (reading) { return evo(facts({ weather: { place: { name: 'X' }, unit: 'C', reading: reading } })).weather.now; };
+  assert.strictEqual(read({ at: NOW / 1000, now: -9 }), true);
+  assert.strictEqual(read({ at: NOW / 1000, now: null }), false, 'a reading without a temperature now');
+  assert.strictEqual(read(null), null, 'no reading, no word on it');
 });
 
 test('a display started before the component was installed is a problem, under glass-evo alone', () => {
@@ -105,7 +115,7 @@ test('a component older than this Glass works with, a look or a picture named bu
   assert.deepStrictEqual(noPicture.picture, { name: 'lake.jpg', found: false });
   assert.deepStrictEqual(noPicture.problems, ['picture-missing']);
   const noReading = evo(facts({ weather: { place: { name: 'X' }, unit: 'F', reading: null, error: 'timed out' } }));
-  assert.deepStrictEqual(noReading.weather, { on: true, place: 'X', unit: 'F', span: 'week', readingAgeS: null, error: 'timed out', source: null, firstError: '' });
+  assert.deepStrictEqual(noReading.weather, { on: true, place: 'X', unit: 'F', span: 'week', today: 'none', now: null, readingAgeS: null, error: 'timed out', source: null, firstError: '' });
   assert.deepStrictEqual(noReading.problems, ['no-reading']);
 });
 
@@ -117,7 +127,7 @@ test('the built-in look, a shipped look, no picture, the forecast off, and nothi
   assert.strictEqual(plain.persistS, null);
   assert.strictEqual(plain.motion, false);
   assert.strictEqual(plain.smallBoard, true);
-  assert.deepStrictEqual(plain.weather, { on: false, place: null, unit: 'C', span: 'today', readingAgeS: null, error: '', source: null, firstError: '' });
+  assert.deepStrictEqual(plain.weather, { on: false, place: null, unit: 'C', span: 'today', today: 'none', now: null, readingAgeS: null, error: '', source: null, firstError: '' });
   const shipped = evo(facts({ look: Object.assign(facts().look, { settings: { theme: 'Example' }, files: [] }) }));
   assert.strictEqual(shipped.look.source, 'shipped');
   assert.strictEqual(shipped.look.skies, 0);

@@ -110,6 +110,19 @@ test('the look and the picture: a look named but not installed, the theme\'s own
   assert.strictEqual(skies.with.names, 'rainy.gif, notes.txt');
 });
 
+test('today with the week and a reading without a temperature now is said, and nothing else is', () => {
+  const week = function (over) { return Object.assign({ on: true, place: 'X', unit: 'C', span: 'week', today: 'lead', now: false, readingAgeS: 900, error: '' }, over || {}); };
+  ['forecast', 'face'].forEach(function (symptom) {
+    const found = one(diagnose(symptom, facts({ weather: week() })), 'forecast-week-today');
+    assert.strictEqual(found.key, 'DIAG_FORECAST_WEEK_TODAY_NO_NOW');
+    assert.strictEqual(found.kind, 'note');
+    assert.strictEqual(found.go, 'screen');
+  });
+  [{ now: true }, { now: null }, { today: 'none' }, { today: undefined }, { span: 'today' }, { span: 'hours3' }, { on: false }].forEach(function (over) {
+    assert.strictEqual(one(diagnose('forecast', facts({ weather: week(over) })), 'forecast-week-today'), undefined, JSON.stringify(over));
+  });
+});
+
 test('the forecast: no place, no reading, a stale reading, a request that failed', () => {
   const off = diagnose('forecast', facts({ weather: { on: false, place: null, unit: 'C', span: 'today', readingAgeS: null, error: '' } }));
   assert.strictEqual(one(off, 'forecast-place').key, 'DIAG_FORECAST_NO_PLACE');

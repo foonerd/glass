@@ -629,6 +629,19 @@ const CHECKS = [
     }
   },
   {
+    // Today's place with the week takes a temperature now: a reading
+    // without one leaves the week as it is, which looks like a setting
+    // that does nothing.
+    id: 'forecast-week-today', symptoms: ['face', 'forecast'],
+    run(f) {
+      const e = f.status.evo;
+      if (!e || !e.component || !e.weather || !e.weather.on) return null;
+      const w = e.weather;
+      if (w.span !== 'week' || !w.today || w.today === 'none' || w.now !== false) return null;
+      return note('forecast-week-today', 'DIAG_FORECAST_WEEK_TODAY_NO_NOW', {}, 'screen');
+    }
+  },
+  {
     id: 'idle-wait', symptoms: ['face'],
     run(f) {
       const e = f.status.evo;

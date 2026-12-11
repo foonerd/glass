@@ -46,6 +46,8 @@ function asWhole(least, most) {
   return function (word) { return /^\+?\d+$/.test(word) ? Math.min(most, Math.max(least, parseInt(word, 10))) : undefined; };
 }
 function asWait(word) { return /^persist$/i.test(word) ? 'persist' : 'none'; }
+const WEEK_TODAYS = ['none', 'lead', 'column', 'line'];
+function asWeekToday(word) { const w = word.toLowerCase(); return WEEK_TODAYS.indexOf(w) === -1 ? undefined : w; }
 
 // A key of the look as the face composes it (theme.rs, Theme::layered):
 // the built-in look, over it the look chosen, over it what the theme on
@@ -156,6 +158,10 @@ function evo(f) {
       place: w.place && w.place.name ? w.place.name : null,
       unit: w.unit || 'C',
       span: said('weather.span', asSpan, 'today'),
+      // Where today stands with the week, and whether the reading holds
+      // the temperature now that place needs (null with no reading).
+      today: said('weather.week.today', asWeekToday, 'none'),
+      now: reading ? typeof reading.now === 'number' : null,
       readingAgeS: readingAge,
       error: w.error || '',
       // The source that served the reading on show, and what the first

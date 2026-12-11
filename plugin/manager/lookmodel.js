@@ -44,7 +44,7 @@
     'date.align': 'centre middle', 'date.margin': '20',
     // The forecast (glass-evo 0.1.44): on the grid and only, across the
     // bottom row unless the look says, drawn once a place is chosen.
-    'weather.show': 'on', 'weather.span': 'today', 'weather.place': 'bottom left-right', 'weather.align': 'centre middle', 'weather.margin': '20',
+    'weather.show': 'on', 'weather.span': 'today', 'weather.week.today': 'none', 'weather.place': 'bottom left-right', 'weather.align': 'centre middle', 'weather.margin': '20',
     'measure.weather': '40', 'weather.ink': 'ink', 'weather.opacity': '0.86', 'weather.glass': '0.55', 'weather.tint': 'tint',
     // The heatmap (glass-evo 0.1.50): the temperatures in the colour of their degree, numbers only; off unless said.
     'weather.heat': 'off', 'weather.cold': '#3b8bff', 'weather.warm': '#ff4b2b', 'weather.heat.days': 'off', 'weather.heat.date': 'off',
@@ -242,6 +242,13 @@
     var word = String(v['weather.span'] || '').trim().toLowerCase();
     return SPANS.indexOf(word) === -1 ? 'today' : word;
   }
+  // Where today's weather stands with the week, as one of its four words:
+  // nowhere beyond its own column unless said.
+  var WEEK_TODAYS = ['none', 'lead', 'column', 'line'];
+  function weekToday(v) {
+    var word = String(v['weather.week.today'] || '').trim().toLowerCase();
+    return WEEK_TODAYS.indexOf(word) === -1 ? 'none' : word;
+  }
 
   // A piece's size as a share of the built-in look's, in percent.
   function sizeOf(key, value) {
@@ -385,7 +392,7 @@
     CLOCK_FACES: CLOCK_FACES, DIAL_STYLES: DIAL_STYLES, clockFace: clockFace, dialStyle: dialStyle, LIST_SHAPES: LIST_SHAPES, listShape: listShape, ARROWS: ARROWS, arrows: arrows,
     known: known, lay: lay, same: same, differs: differs, changes: changes, buttonsGlass: buttonsGlass,
     isOn: isOn, colourOf: colourOf, rgb: rgb, share: share, frostOn: frostOn, backgrounds: backgrounds,
-    cells: cells, cellsText: cellsText, align: align, flexed: flexed, turned: turned, SPANS: SPANS, span: span, GRID_ROWS: GRID_ROWS, GRID_COLUMNS: GRID_COLUMNS,
+    cells: cells, cellsText: cellsText, align: align, flexed: flexed, turned: turned, SPANS: SPANS, span: span, WEEK_TODAYS: WEEK_TODAYS, weekToday: weekToday, GRID_ROWS: GRID_ROWS, GRID_COLUMNS: GRID_COLUMNS,
     solidWord: solidWord, sizeOf: sizeOf, sizeWord: sizeWord, unitsOf: unitsOf, fitted: fitted, idleMost: idleMost, padAbout: padAbout, IDLE: IDLE,
     sample: sample, strftime: strftime, PLACES: PLACES, screenBox: screenBox
   };

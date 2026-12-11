@@ -50,6 +50,14 @@ test('the forecast\'s span is one of six words, today unless said', function () 
   assert.strictEqual(LOOK.span({ 'weather.span': 'hourly' }), 'today', 'a word it does not know is today');
   assert.strictEqual(LOOK.span({}), 'today');
   assert.strictEqual(LOOK.BUILTIN['weather.span'], 'today');
+  // Today's place with the week: one of four words, none unless said.
+  assert.deepStrictEqual(LOOK.WEEK_TODAYS, ['none', 'lead', 'column', 'line']);
+  assert.strictEqual(LOOK.weekToday({ 'weather.week.today': ' Lead ' }), 'lead');
+  assert.strictEqual(LOOK.weekToday({ 'weather.week.today': 'column' }), 'column');
+  assert.strictEqual(LOOK.weekToday({ 'weather.week.today': 'line' }), 'line');
+  assert.strictEqual(LOOK.weekToday({ 'weather.week.today': 'first' }), 'none', 'a word it does not know is none');
+  assert.strictEqual(LOOK.weekToday({}), 'none');
+  assert.strictEqual(LOOK.BUILTIN['weather.week.today'], 'none');
   // The forecast's own colour, opacity, glass and tint, the theme's unless said, linked to no other piece.
   assert.deepStrictEqual([LOOK.BUILTIN['weather.ink'], LOOK.BUILTIN['weather.opacity'], LOOK.BUILTIN['weather.glass'], LOOK.BUILTIN['weather.tint']], ['ink', '0.86', '0.55', 'tint']);
   // The heatmap: off, blue to red, the days and the date off.
