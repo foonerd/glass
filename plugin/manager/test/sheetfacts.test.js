@@ -54,6 +54,39 @@ test('the glass-evo section carries the component, the owner, the views, the loo
   assert.deepStrictEqual(s.problems, []);
 });
 
+test('the look is read as the face composes it: the user\'s over the theme\'s over the look\'s over the built-in, word for word', () => {
+  const look = function (settings, chosen, brought) {
+    return { look: {
+      settings: Object.assign({ theme: 'Mine' }, settings),
+      builtIn: { 'idle.wait': 'none', 'weather.span': 'today', 'weather.motion': 'on', 'idle.guard': 'off', 'idle.guard.px': '6', 'idle.guard.every': '3' },
+      looks: [{ name: 'Mine', shipped: false, keys: chosen || {} }],
+      themeLook: brought ? { folder: '1280x400_Theme', keys: brought } : null,
+      files: []
+    } };
+  };
+  const of = function (settings, chosen, brought) { return evo(facts(look(settings, chosen, brought))); };
+  // Each of the forecast's views by its own word, the hours with the rest.
+  ['today', 'hours2', 'hours3', 'hours4', 'hours6', 'week'].forEach(function (word) {
+    assert.strictEqual(of({ 'weather.span': word }).weather.span, word);
+  });
+  assert.strictEqual(of({ 'weather.span': ' Hours3 ' }).weather.span, 'hours3', 'as the face reads the word');
+  assert.strictEqual(of({}).weather.span, 'today', 'unsaid everywhere is the built-in');
+  // A look's own view is what the screen shows where the user said none.
+  assert.strictEqual(of({}, { 'weather.span': 'week' }).weather.span, 'week', 'the look chosen');
+  assert.strictEqual(of({}, { 'weather.span': 'week' }, { 'weather.span': 'hours6' }).weather.span, 'hours6', 'the theme on show over the look');
+  assert.strictEqual(of({ 'weather.span': 'hours2' }, { 'weather.span': 'week' }, { 'weather.span': 'hours6' }).weather.span, 'hours2', 'the user over both');
+  assert.strictEqual(of({ 'weather.span': 'hourly' }, { 'weather.span': 'week' }).weather.span, 'week', 'a word the face does not take leaves what stood');
+  // The skies, the idle wait and the burn-in guard through the same layers.
+  assert.strictEqual(of({}, { 'weather.motion': 'off' }).motion, false);
+  assert.strictEqual(of({ 'weather.motion': 'on' }, { 'weather.motion': 'off' }).motion, true);
+  assert.strictEqual(of({ 'weather.motion': 'perhaps' }, { 'weather.motion': 'off' }).motion, false);
+  assert.strictEqual(of({}, { 'idle.wait': 'Persist' }).idleWait, 'persist');
+  assert.strictEqual(of({ 'idle.wait': 'none' }, { 'idle.wait': 'persist' }).idleWait, 'none', 'every layer that says the key sets it');
+  assert.deepStrictEqual(of({}, { 'idle.guard': 'on', 'idle.guard.px': '40' }, { 'idle.guard.every': '5' }).guard, { on: true, px: 16, every: 5 }, 'held to the face\'s bounds');
+  assert.deepStrictEqual(of({ 'idle.guard': 'off', 'idle.guard.px': '6px' }, { 'idle.guard': 'on', 'idle.guard.px': '9' }).guard, { on: false, px: 9, every: 3 }, 'no number, no change');
+  assert.deepStrictEqual(of({}).guard, { on: false, px: 6, every: 3 });
+});
+
 test('a display started before the component was installed is a problem, under glass-evo alone', () => {
   const s = evo(facts({ displayStartedAt: '2026-10-08T09:00:00Z' }));
   assert.strictEqual(s.displayOlder, true);

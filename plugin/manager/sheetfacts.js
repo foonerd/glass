@@ -34,6 +34,34 @@ function older(a, b) {
   return false;
 }
 
+// How the face takes a word of the look, each as theme.rs reads it: a
+// switch, one of the forecast's views, a whole number held to its bounds,
+// and the idle wait, which every layer that says the key sets. A word the
+// face does not take answers undefined.
+const ON = /^(on|true|yes|1)$/i;
+const SPANS = ['today', 'hours2', 'hours3', 'hours4', 'hours6', 'week'];
+function asSwitch(word) { return ON.test(word) ? true : OFF.test(word) ? false : undefined; }
+function asSpan(word) { const w = word.toLowerCase(); return SPANS.indexOf(w) === -1 ? undefined : w; }
+function asWhole(least, most) {
+  return function (word) { return /^\+?\d+$/.test(word) ? Math.min(most, Math.max(least, parseInt(word, 10))) : undefined; };
+}
+function asWait(word) { return /^persist$/i.test(word) ? 'persist' : 'none'; }
+
+// A key of the look as the face composes it (theme.rs, Theme::layered):
+// the built-in look, over it the look chosen, over it what the theme on
+// show brings, over all the user's own settings. A layer that does not say
+// the key leaves what stood, and so does one whose word the face does not
+// take. `layers` are in that order; undefined where nothing says it.
+function composed(layers, key, taken) {
+  let value;
+  layers.forEach(function (layer) {
+    if (!layer || layer[key] === undefined || layer[key] === null) return;
+    const held = taken(String(layer[key]).trim());
+    if (held !== undefined) value = held;
+  });
+  return value;
+}
+
 // The glass-evo section: the component and its pairing with this Glass,
 // who holds the screen and with which binary, the views, the look and its
 // own files, the picture, When the player stops, the face size, the
@@ -65,6 +93,11 @@ function evo(f) {
   // What the More sheet's arrows step, as the face reads the word through
   // the same layers: the meters of the theme on show unless it says the themes.
   const arrows = String(settings['sheet.arrows'] || brought['sheet.arrows'] || chosen['sheet.arrows'] || builtIn['sheet.arrows'] || 'meters').trim().toLowerCase() === 'themes' ? 'themes' : 'meters';
+  // The rest of the look the sheet names, through the same layers word for
+  // word as the face takes them: a look's or a theme's own forecast view,
+  // skies, idle wait and burn-in guard are what the screen shows.
+  const layers = [builtIn, chosen, brought, settings];
+  const said = function (key, taken, unsaid) { const v = composed(layers, key, taken); return v === undefined ? unsaid : v; };
   const picture = String(settings['idle.picture'] || '').trim();
   const pictureFound = !!(f.picture && f.picture.found);
   if (picture && !pictureFound) problems.push('picture-missing');
@@ -72,9 +105,9 @@ function evo(f) {
   const slideOn = /^(on|true|1|yes)$/i.test(String(settings['idle.slide'] || '').trim());
   const slideEvery = Math.min(240, Math.max(1, parseInt(settings['idle.slide.every'], 10) || 10));
   // The burn-in guard: on, how far and how often, as the face reads them.
-  const guardOn = /^(on|true|1|yes)$/i.test(String(settings['idle.guard'] || '').trim());
-  const guardPx = Math.min(16, Math.max(1, parseInt(settings['idle.guard.px'], 10) || 6));
-  const guardEvery = Math.min(30, Math.max(1, parseInt(settings['idle.guard.every'], 10) || 3));
+  const guardOn = said('idle.guard', asSwitch, false);
+  const guardPx = said('idle.guard.px', asWhole(1, 16), 6);
+  const guardEvery = said('idle.guard.every', asWhole(1, 30), 3);
   const pictures = typeof f.pictures === 'number' ? f.pictures : null;
   if (picture && slideOn && pictures !== null && pictures < 2) problems.push('slide-alone');
   const w = f.weather || {};
@@ -109,20 +142,20 @@ function evo(f) {
     arrows: arrows,
     // How many meters the theme on show has, for the arrows to step through.
     meters: typeof f.meters === 'number' ? f.meters : null,
-    idleWait: String(settings['idle.wait'] || builtIn['idle.wait'] || 'none'),
+    idleWait: said('idle.wait', asWait, 'none'),
     // The plugin's persist period, which "After the persist period" waits for.
     persistS: typeof f.persistS === 'number' ? f.persistS : null,
     faceSize: f.faceSize || null,
     buttons: !OFF.test(String(buttons).trim()),
     // Whether the bar leaves the idle screen too, as the face reads the word.
     buttonsIdle: /^(leave|leaves|away)$/i.test(String(buttonsIdle).trim()) ? 'leave' : 'stay',
-    motion: !OFF.test(String(settings['weather.motion'] || builtIn['weather.motion'] || 'on')),
+    motion: said('weather.motion', asSwitch, true),
     smallBoard: look.frostSuits === false,
     weather: {
       on: !!w.place,
       place: w.place && w.place.name ? w.place.name : null,
       unit: w.unit || 'C',
-      span: String(settings['weather.span'] || builtIn['weather.span'] || 'today'),
+      span: said('weather.span', asSpan, 'today'),
       readingAgeS: readingAge,
       error: w.error || '',
       // The source that served the reading on show, and what the first
