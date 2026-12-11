@@ -2,6 +2,16 @@
 
 All notable changes to Glass are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.82] - 2026-12-11
+
+### Added
+
+- **Today's weather with the week, three ways to choose from.** The Screen tab's Forecast section has a new choice, "Today", shown while "What it shows" is the week. "Leads the week" sets the sky now large before the days and the temperature now in today's column, where that column's sky stood. "A column before the week" adds a column of its own, NOW, with the sky and the temperature now. "A line above the week" sets today's line, the weather now and the day's lowest and highest, over the days. "None" leaves the week as it was, and is how it comes. The first two make the forecast about a column wider and the third about twice as tall: a size the look comes with is fitted to the forecast's cells as before, and a size you set is kept as you set it. The temperature now takes the heatmap's colour where the heatmap is on. While the reading holds no temperature now, the week shows as it is. It shows on the player's screen, in a browser view and on the remotes alike, and needs glass-evo 0.11.82. A look of your own says it as `weather.week.today`: `none`, `lead`, `column` or `line`. Asked on the forum.
+
+### Diagnostics
+
+The status sheet's Forecast row says the choice beside the week, as "The week (Today: Leads the week)". Find a problem, under the forecast and the face symptoms, notes a choice that cannot show because the reading holds no temperature now. The Troubleshooting page has both in words, and what to do where the wider or taller forecast runs over the screen. The remotes need none: a remote draws what the player's look says.
+
 ## [0.11.81] - 2026-12-11
 
 ### Fixed
