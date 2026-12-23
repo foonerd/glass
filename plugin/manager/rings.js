@@ -107,11 +107,21 @@ async function readRings(dir, now) {
 // format the tap passes on and does not measure; `below`, no tap's ring
 // is written, the sound reaches the card below the tap. With the format
 // the tap sees, where an audio ring says it.
-function measuring(rings) {
+//
+// No ring written has a second cause, which the rings cannot tell from the
+// first: Volumio's own outputs (its Play here in a browser, Cast, Sonos, a
+// multiroom group) switch the sound away above the tap. `path` is the
+// sound path as it stands (manager/soundpath.js); where it says that a
+// switch sends the sound away, the state is `elsewhere`, with the PCM the
+// switch names in `to`.
+function measuring(rings, path) {
   rings = rings || [];
   if (rings.some(function (r) { return !r.audio && r.live; })) return { state: 'measured', format: null };
   const passing = rings.filter(function (r) { return r.audio && r.live; });
-  if (!passing.length) return { state: 'below', format: null };
+  if (!passing.length) {
+    if (path && path.route === 'away' && path.switch && path.switch.target) return { state: 'elsewhere', format: null, to: path.switch.target };
+    return { state: 'below', format: null };
+  }
   const stopped = passing.find(function (a) {
     return rings.some(function (r) { return !r.audio && r.tag === a.tag && r.pid === a.pid; });
   });

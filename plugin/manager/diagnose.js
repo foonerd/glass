@@ -51,6 +51,14 @@ function linesOfThisRun(f) {
 }
 
 const playing = (f) => f.status.channel && f.status.channel.status === 'play';
+
+// The PCM a switch of Volumio's own outputs sends the sound to, where the
+// sound path says that it does not lead to the tap (manager/soundpath.js);
+// null otherwise, and from a Manager that says nothing of the path.
+function switchedAway(f) {
+  const p = f.status.soundPath;
+  return p && p.route === 'away' && p.switch && p.switch.target ? p.switch.target : null;
+}
 const megabytes = (bytes) => Math.round(bytes / 1048576);
 
 const CHECKS = [
@@ -177,18 +185,25 @@ const CHECKS = [
 
   // ---- the meters show but do not move ---------------------------------
   {
+    // The tap in the sound path, as the player's ALSA file has it. Where a
+    // switch of Volumio's own outputs stands above it and sends the sound
+    // away, that is said here while nothing plays; while the player plays,
+    // the check that follows says it as the cause.
     id: 'tap', symptoms: ['not-moving', 'remotes'],
     run(f) {
       const audio = f.status.sheet && f.status.sheet.audio;
       if (!audio) return null;
-      return audio.tapInChain ? ok('tap', 'DIAG_TAP_IN') : cause('tap', 'DIAG_TAP_OUT');
+      if (!audio.tapInChain) return cause('tap', 'DIAG_TAP_OUT');
+      const to = switchedAway(f);
+      if (to && !playing(f)) return note('tap', 'DIAG_TAP_PASSED', { target: to });
+      return ok('tap', 'DIAG_TAP_IN');
     }
   },
   {
     // Measured, or why not: the sound passes the tap and the measuring
     // has stopped (a fault of Glass, a new stream brings it back); it
-    // passes in a format the tap does not measure; or it reaches the card
-    // below the tap.
+    // passes in a format the tap does not measure; Volumio's own outputs
+    // switch it away above the tap; or it reaches the card below the tap.
     id: 'measured', symptoms: ['not-moving', 'remotes'],
     run(f) {
       if (!playing(f)) return null;
@@ -196,6 +211,7 @@ const CHECKS = [
       const m = f.status.measuring || {};
       if (m.state === 'stopped') return cause('measured', 'DIAG_MEASURING_STOPPED');
       if (m.state === 'format') return cause('measured', 'DIAG_FORMAT_NOT_MEASURED', { format: m.format || '?' });
+      if (m.state === 'elsewhere') return cause('measured', 'DIAG_PLAYS_ELSEWHERE', { target: m.to || '?' });
       return cause('measured', 'DIAG_NOT_MEASURED', { service: (f.status.channel && f.status.channel.service) || '?' });
     }
   },
@@ -568,9 +584,10 @@ const CHECKS = [
   {
     // Play here, the player's sound to a page: off, said and no more; on,
     // the lite missing from the build, the lite's own fault, no live audio
-    // ring of the tap while the player plays (the tap not in the chain, or
-    // its snippet without `audio 1`), a one-bit stream, every slot taken;
-    // else the sound served, as the lite says it.
+    // ring of the tap while the player plays (Volumio's own outputs switch
+    // the sound away above the tap; or the tap not in the chain, or its
+    // snippet without `audio 1`), a one-bit stream, every slot taken; else
+    // the sound served, as the lite says it.
     id: 'play-here', symptoms: ['play-here', 'other'],
     run(f) {
       const p = f.status.playHere;
@@ -580,6 +597,8 @@ const CHECKS = [
       if (p.error) return cause('play-here', 'DIAG_PLAY_HERE_LITE', { error: p.error }, 'system');
       const playing = !!(f.status.channel && f.status.channel.status === 'play');
       const ring = (f.status.rings || []).some((r) => r.audio && r.tag === 'glass' && r.live);
+      const to = switchedAway(f);
+      if (playing && !ring && to) return cause('play-here', 'DIAG_PLAY_HERE_ELSEWHERE', { target: to }, null);
       if (playing && !ring) return cause('play-here', 'DIAG_PLAY_HERE_NO_RING', {}, 'system');
       if (p.segment && p.segment.one_bit) return note('play-here', 'DIAG_PLAY_HERE_DSD', {}, null);
       if (p.running && p.listeners >= p.max) return note('play-here', 'DIAG_PLAY_HERE_FULL', { max: p.max }, null);

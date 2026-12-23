@@ -187,6 +187,31 @@ test('the meters show but do not move: the tap out of the chain, a source below 
   // Measured is measured, whatever else is said.
   f = healthy(); f.status.measuring = { state: 'measured', format: null };
   assert.strictEqual(one(diagnose('not-moving', f), 'measured').kind, 'ok');
+  // One of Volumio's own outputs is on and its switch sends the sound away
+  // above the tap: named as that, with the switch's target, and never as a
+  // source below the tap; the tap itself is in its place.
+  const away = { route: 'away', switch: { pcm: 'volumioMultiRoomServer', target: 'volumioMultiRoom' }, steps: [] };
+  f = healthy(); f.status.measured = false; f.status.measuring = { state: 'elsewhere', format: null, to: 'volumioMultiRoom' }; f.status.soundPath = away;
+  for (const symptom of ['not-moving', 'remotes']) {
+    const elsewhere = one(diagnose(symptom, f), 'measured');
+    assert.deepStrictEqual([elsewhere.kind, elsewhere.key, elsewhere.with], ['cause', 'DIAG_PLAYS_ELSEWHERE', { target: 'volumioMultiRoom' }], symptom);
+    assert.strictEqual(one(diagnose(symptom, f), 'tap').key, 'DIAG_TAP_IN', symptom + ': said once, by the cause');
+  }
+  // The same output on while nothing plays: a note beside the cause that
+  // nothing plays, so the meters' rest is known before the next track.
+  f.status.channel.status = 'pause'; f.status.measuring = null;
+  const passed = one(diagnose('not-moving', f), 'tap');
+  assert.deepStrictEqual([passed.kind, passed.key, passed.with], ['note', 'DIAG_TAP_PASSED', { target: 'volumioMultiRoom' }]);
+  assert.strictEqual(one(diagnose('not-moving', f), 'measured'), undefined);
+  // A switch that leads to the tap, a path not known, and a Manager that
+  // says nothing of the path: the tap is in its place and no more is said.
+  for (const path of [{ route: 'tap', switch: { pcm: 'volumioMultiRoomServer', target: 'volumioLocalPlayback' }, steps: [] }, { route: 'unknown', switch: { pcm: 'volumioMultiRoomServer', target: null }, steps: [] }, undefined]) {
+    f = healthy(); f.status.channel.status = 'pause'; f.status.soundPath = path;
+    assert.strictEqual(one(diagnose('not-moving', f), 'tap').key, 'DIAG_TAP_IN');
+  }
+  // The tap out of the chain is the cause, whatever the switch says.
+  f = healthy(); f.status.sheet.audio.tapInChain = false; f.status.channel.status = 'pause'; f.status.soundPath = away;
+  assert.strictEqual(one(diagnose('not-moving', f), 'tap').key, 'DIAG_TAP_OUT');
   // The words in every language, with the format where it is named.
   for (const lang of LANGUAGES) {
     const s = require('../../i18n/strings_' + lang + '.json').GLASS;
@@ -194,6 +219,16 @@ test('the meters show but do not move: the tap out of the chain, a source below 
     assert.ok(s.MANAGER_DIAG_FORMAT_NOT_MEASURED.indexOf('{format}') !== -1, lang);
     assert.ok(s.MANAGER_ST_MEASURING_STOPPED && s.MANAGER_ST_FORMAT_NOT_MEASURED, lang);
     assert.notStrictEqual(s.MANAGER_ST_MEASURING_STOPPED, s.MANAGER_ST_NOT_MEASURED, lang);
+    // The sound switched away: every line names the switch's target, and
+    // the Status tab's own line is none of the other three.
+    for (const key of ['MANAGER_DIAG_PLAYS_ELSEWHERE', 'MANAGER_DIAG_TAP_PASSED', 'MANAGER_DIAG_PLAY_HERE_ELSEWHERE', 'MANAGER_ST_PLAYS_ELSEWHERE', 'MANAGER_ST_SWITCH_TAP', 'MANAGER_ST_SWITCH_AWAY']) {
+      assert.ok(s[key] && s[key].indexOf('{target}') !== -1, lang + ' ' + key);
+    }
+    for (const key of ['MANAGER_DIAG_PLAYS_ELSEWHERE', 'MANAGER_DIAG_TAP_PASSED', 'MANAGER_DIAG_PLAY_HERE_ELSEWHERE']) {
+      assert.ok(s[key].indexOf('`{target}`') !== -1 && /Cast/.test(s[key]) && /Sonos/.test(s[key]) && /Play here/.test(s[key]), lang + ' ' + key + ' names the outputs');
+    }
+    assert.ok([s.MANAGER_ST_NOT_MEASURED, s.MANAGER_ST_MEASURING_STOPPED, s.MANAGER_ST_FORMAT_NOT_MEASURED].indexOf(s.MANAGER_ST_PLAYS_ELSEWHERE) === -1, lang);
+    assert.notStrictEqual(s.MANAGER_ST_SWITCH_TAP, s.MANAGER_ST_SWITCH_AWAY, lang);
   }
   f = healthy(); f.status.channel.status = 'pause';
   const r = diagnose('not-moving', f);

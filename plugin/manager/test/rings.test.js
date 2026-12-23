@@ -117,6 +117,20 @@ test('the rings say whether what plays is measured, and why not', async () => {
   assert.deepStrictEqual(measuring(await readRings(dir, NOW)), { state: 'below', format: null });
   assert.deepStrictEqual(measuring([]), { state: 'below', format: null });
   assert.deepStrictEqual(measuring(undefined), { state: 'below', format: null });
+  // No ring written and the sound path says why: a switch of Volumio's own
+  // outputs sends the sound away above the tap. Named with the switch's
+  // target; a path that leads to the tap, or that is not known, changes
+  // nothing.
+  const away = { route: 'away', switch: { pcm: 'volumioMultiRoomServer', target: 'volumioMultiRoom' }, steps: [] };
+  assert.deepStrictEqual(measuring(await readRings(dir, NOW), away), { state: 'elsewhere', format: null, to: 'volumioMultiRoom' });
+  assert.deepStrictEqual(measuring([], away), { state: 'elsewhere', format: null, to: 'volumioMultiRoom' });
+  assert.strictEqual(measuring([], { route: 'tap', switch: { pcm: 'volumioMultiRoomServer', target: 'volumioLocalPlayback' }, steps: [] }).state, 'below');
+  assert.strictEqual(measuring([], { route: 'unknown', switch: { pcm: 'volumioMultiRoomServer', target: null }, steps: [] }).state, 'below');
+  assert.strictEqual(measuring([], { route: 'away', switch: null, steps: [] }).state, 'below');
+  // A ring that is written is the tap's own word, whatever the path says:
+  // a player that plays in its own multiroom group is measured.
+  fs.writeFileSync(path.join(dir, 'evometer.glass.73997.0'), measurementRing(44100, 2, 73997, NOW - 20000000n));
+  assert.strictEqual(measuring(await readRings(dir, NOW), away).state, 'measured');
   fs.rmSync(dir, { recursive: true, force: true });
 });
 

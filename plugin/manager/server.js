@@ -1534,6 +1534,9 @@ class Manager {
       free = stat.bavail * stat.bsize;
     } catch (e) { /* unknown */ }
     const rings = await readRings();
+    // Where the player's sound goes now, read from its ALSA file and the
+    // switch of Volumio's own outputs: the second cause of no ring written.
+    const path = await soundPath();
     const playing = !!(info.channel && info.channel.status === 'play');
     let remotes = null;
     try {
@@ -1560,9 +1563,11 @@ class Manager {
     return Object.assign(info, {
       // What plays is measured where a measurement ring is written; an
       // audio ring is no word on that, the tap writes it before any
-      // measuring. Where it is not measured, the rings say why.
-      measured: playing && measuring(rings).state === 'measured',
-      measuring: playing ? measuring(rings) : null,
+      // measuring. Where it is not measured, the rings say why, and the
+      // sound path where no ring is written.
+      measured: playing && measuring(rings, path).state === 'measured',
+      measuring: playing ? measuring(rings, path) : null,
+      soundPath: path,
       remotes: remotes,
       remoteList: remoteList,
       evo: evo,
@@ -2261,6 +2266,7 @@ class Manager {
 
 // The tap's rings under /dev/shm, for the sheet: manager/rings.js.
 const { readRings, measuring } = require('./rings');
+const { soundPath } = require('./soundpath');
 
 // Give a tree to a user, when this process may. Nothing to do otherwise.
 async function ownTree(dir, uid, gid) {

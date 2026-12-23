@@ -1986,8 +1986,10 @@ Glass.prototype.onStart = function () {
         self.logger.warn(id + 'fonts: ' + (e && e.message ? e.message : e));
     }
 
-    // The audio path: the tap heads the ALSA contribution and meters every
-    // source. What earlier releases added beside it is taken back once.
+    // The audio path: the tap heads Glass's own ALSA contribution and meters
+    // whatever the player's chain hands it (a switch of Volumio's own
+    // outputs stands above it, manager/soundpath.js). What earlier releases
+    // added beside it is taken back once.
     self.retireSideOutputs(false)
         .then(self.writeAsoundConfigModular.bind(self))
         .then(self.updateALSAConfigFile.bind(self))

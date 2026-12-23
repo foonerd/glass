@@ -62,6 +62,21 @@ test('the player playing with no live audio ring of the tap is the cause; a stop
   assert.strictEqual(stopped, null, 'nothing to say of a player standing still with nobody listening');
 });
 
+test('no live audio ring because one of Volumio\'s own outputs took the sound is named as that, with no restart asked', () => {
+  const away = { route: 'away', switch: { pcm: 'volumioMultiRoomServer', target: 'volumioMultiRoom' }, steps: [] };
+  const taken = check.run(facts({}, { rings: [], soundPath: away }));
+  assert.deepStrictEqual([taken.kind, taken.key, taken.with, taken.go], ['cause', 'DIAG_PLAY_HERE_ELSEWHERE', { target: 'volumioMultiRoom' }, null]);
+  // The tap's own audio ring written is the tap's word: a player in its
+  // own multiroom group serves the sound.
+  assert.strictEqual(check.run(facts({}, { soundPath: away })).key, 'DIAG_PLAY_HERE_OK');
+  // A switch that leads to the tap, or a path not known, leaves the old cause.
+  for (const path of [{ route: 'tap', switch: { pcm: 'volumioMultiRoomServer', target: 'volumioLocalPlayback' }, steps: [] }, { route: 'unknown', switch: null, steps: [] }]) {
+    assert.strictEqual(check.run(facts({}, { rings: [], soundPath: path })).key, 'DIAG_PLAY_HERE_NO_RING');
+  }
+  // Nothing plays: nothing is said of the sound, as before.
+  assert.strictEqual(check.run(facts({ running: false, segment: null }, { channel: { status: 'stop' }, rings: [], soundPath: away })), null);
+});
+
 test('a one-bit stream and a full house are notes', () => {
   const dsd = check.run(facts({ segment: { rate: 2822400, channels: 2, format: 's32le', bits: 32, frame_bytes: 8, one_bit: true } }));
   assert.strictEqual(dsd.kind, 'note');
