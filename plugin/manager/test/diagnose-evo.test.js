@@ -132,7 +132,7 @@ test('the forecast: no place, no reading, a stale reading, a request that failed
   assert.strictEqual(none.with.error, 'timed out');
   const stale = one(diagnose('forecast', facts({ weather: { on: true, place: 'X', unit: 'C', span: 'today', readingAgeS: 4 * 3600, error: '' } })), 'forecast-reading');
   assert.strictEqual(stale.key, 'DIAG_FORECAST_STALE');
-  assert.deepStrictEqual(stale.with, { minutes: 240, error: '-' });
+  assert.deepStrictEqual(stale.with, { minutes: 240, hours: 3, error: '-' });
   const failed = one(diagnose('forecast', facts({ weather: { on: true, place: 'X', unit: 'C', span: 'today', readingAgeS: 1800, error: 'HTTP 503' } })), 'forecast-reading');
   assert.strictEqual(failed.key, 'DIAG_FORECAST_ERROR');
   assert.strictEqual(failed.kind, 'note');

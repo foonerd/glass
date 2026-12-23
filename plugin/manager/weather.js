@@ -32,7 +32,8 @@ function agent(version) {
   return 'glass-volumio/' + (version || '0') + ' (+https://github.com/foonerd/glass)';
 }
 // A forecast is asked for this often, sooner after a failure, and one
-// older than the last of these is no longer shown.
+// older than the last of these (STALE_MS) is no longer shown: here, and on
+// every display, which is told with each reading when it ends.
 const EVERY_MS = 30 * 60 * 1000;
 const RETRY_MS = 5 * 60 * 1000;
 // With no network at all, as in the first seconds after the player starts
@@ -179,8 +180,18 @@ function reading(body, where, degrees, nowMs) {
 
 // The line the channel carries to every display: the reading, or that
 // there is none to show.
+// Until when a reading is shown, in seconds since 1970: STALE_MS from
+// when it was read.
+function until(read) {
+  return read.at + STALE_MS / 1000;
+}
+
+// The channel's line for a reading, or the line that clears. The line says
+// when the reading ends (`until`), so a display lets go of it by its own
+// clock at that moment: also a remote or a browser page whose player went
+// away and can no longer tell it, and one that slept while the line waited.
 function message(read) {
-  return read ? Object.assign({ kind: 'weather' }, read) : { kind: 'weather', off: true };
+  return read ? Object.assign({ kind: 'weather' }, read, { until: until(read) }) : { kind: 'weather', off: true };
 }
 
 // The keeper: the place and the unit in a file of their own, the last
@@ -250,7 +261,7 @@ class Forecast {
 
   // The reading while it is fresh enough to show, else null.
   current() {
-    return this.read && this.now() - this.read.at * 1000 <= STALE_MS ? this.read : null;
+    return this.read && this.now() <= until(this.read) * 1000 ? this.read : null;
   }
 
   state() {
@@ -380,5 +391,5 @@ class Forecast {
 module.exports = {
   Forecast: Forecast, SOURCE: SOURCE, SOURCES: SOURCES, EVERY_MS: EVERY_MS, RETRY_MS: RETRY_MS, SOON_MS: SOON_MS, retryAfter: retryAfter, STALE_MS: STALE_MS,
   place: place, unit: unit, agent: agent, forecastUrl: forecastUrl, searchUrl: searchUrl, secondSearchUrl: secondSearchUrl,
-  found: found, foundSecond: foundSecond, reading: reading, message: message
+  found: found, foundSecond: foundSecond, reading: reading, message: message, until: until
 };

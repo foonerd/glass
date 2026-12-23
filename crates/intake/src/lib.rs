@@ -67,6 +67,12 @@ pub fn manager_base() -> Option<String> {
     manager_url()
 }
 
+/// Seconds since 1970 on this display's wall clock: the system's on a
+/// machine, the page's own in a browser, where the host sets it.
+fn wall_s() -> i64 {
+    (lead::epoch_nanos() / 1_000_000_000) as i64
+}
+
 /// Name the player a remote display talks to. Without this, the player is
 /// this machine.
 pub fn set_player(host: &str, port: u16) {
@@ -2164,6 +2170,8 @@ pub struct TapSource {
     /// Where the player wants a picture of the screen written, until taken.
     grab_asked: Option<String>,
     weather_held: Option<lead::Weather>,
+    /// Whether the log has said that the reading held is over.
+    weather_over_said: bool,
     /// The player's word on the movie, as its last line said.
     movie_held: Option<lead::MovieLine>,
     /// The player's word on the picture for when nothing plays, as its last
@@ -2467,6 +2475,7 @@ impl TapSource {
             screen_asked: None,
             grab_asked: None,
             weather_held: None,
+            weather_over_said: false,
             movie_held: None,
             picture_held: None,
             favourite_held: None,
@@ -3136,7 +3145,10 @@ impl Source for TapSource {
                 }
                 Event::Showing { theme, meter } => self.showing_seen = Some((theme, meter)),
                 Event::Show { meter } => self.show_asked = Some(meter),
-                Event::Weather(weather) => self.weather_held = weather,
+                Event::Weather(weather) => {
+                    self.weather_held = weather;
+                    self.weather_over_said = false;
+                }
                 Event::Movie(movie) => self.movie_held = Some(movie),
                 Event::Picture(picture) => {
                     self.picture_held = (!picture.name.trim().is_empty()).then_some(picture)
@@ -3341,6 +3353,25 @@ impl Source for TapSource {
             metadata.fanart_elapsed_ms = elapsed;
         }
 
+        // A reading that is over is not handed to a face: the plugin
+        // clears one itself, and a display it can no longer tell (a
+        // remote whose player went away, one that slept while the word
+        // waited) lets go of it here, by its own clock. Said once in the
+        // log, so a forecast that left a screen can be traced.
+        let weather = self
+            .weather_held
+            .clone()
+            .filter(|weather| weather.holds_at(wall_s()));
+        if let (Some(held), None, false) = (&self.weather_held, &weather, self.weather_over_said) {
+            self.weather_over_said = true;
+            logline::say!(
+                Info,
+                "forecast",
+                "the last reading is over (it held until {}, in seconds since 1970) and the player has said no newer one: no forecast is shown until it does",
+                held.until
+            );
+        }
+
         Input {
             levels: self.levels_held,
             heard,
@@ -3356,7 +3387,7 @@ impl Source for TapSource {
                 onsets: self.onsets_held,
             },
             metadata,
-            weather: self.weather_held.clone(),
+            weather,
             movie: self.movie_held.clone(),
             picture: self.picture_held.clone(),
             queue: self.queue_entries.clone(),
@@ -4703,6 +4734,52 @@ mod browse_tests {
         let mut cleared = TapSource::new(8, 1.0).without_player().with_language("  ");
         cleared.push_event(decode_event(line).unwrap());
         assert_eq!(cleared.poll().language, "fr", "nothing set is the player's");
+    }
+}
+
+#[cfg(test)]
+mod forecast_tests {
+    use super::*;
+
+    fn forecast(until: Option<i64>) -> Event {
+        let until = until.map_or(String::new(), |at| format!(r#","until":{at}"#));
+        decode_event(
+            format!(
+                r#"{{"kind":"weather","place":"Krakow","unit":"C","now":13.6,"code":3,"day":true,"today":61,"low":8.9,"high":17.2,"at":1760000000{until}}}"#
+            )
+            .as_bytes(),
+        )
+        .unwrap()
+    }
+
+    /// A face is handed a reading while it holds and not beyond: the
+    /// plugin says the moment it ends, and the display lets go of it by
+    /// its own clock, with no further word from the plugin. A reading from
+    /// a plugin that does not say its end is shown until that plugin
+    /// clears it, as ever.
+    #[test]
+    fn a_reading_is_handed_to_a_face_until_the_moment_the_plugin_said_it_ends() {
+        let now = wall_s();
+        let mut source = TapSource::new(8, 1.0).without_player();
+        assert!(source.poll().weather.is_none(), "no word yet");
+        source.push_event(forecast(Some(now + 3600)));
+        let shown = source.poll().weather.expect("it holds for an hour yet");
+        assert_eq!((shown.high, shown.until), (17.2, now + 3600));
+        assert!(source.poll().weather.is_some(), "and at the next frame");
+        // Its end has passed: nothing is handed on, though no word came.
+        source.push_event(forecast(Some(now - 1)));
+        assert!(source.poll().weather.is_none(), "over a second ago");
+        assert!(source.poll().weather.is_none(), "and it stays away");
+        // A fresh reading brings the forecast back.
+        source.push_event(forecast(Some(now + 3 * 3600)));
+        assert!(source.poll().weather.is_some());
+        // The plugin's own clearing word is taken as ever.
+        source.push_event(decode_event(br#"{"kind":"weather","off":true}"#).unwrap());
+        assert!(source.poll().weather.is_none());
+        // A plugin that does not say the end: shown until it clears it.
+        source.push_event(forecast(None));
+        let old = source.poll().weather.expect("shown as ever");
+        assert_eq!(old.until, 0);
     }
 }
 

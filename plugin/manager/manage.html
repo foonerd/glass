@@ -3401,7 +3401,8 @@
                 (s.remotes.serving ? t('MANAGER_RM_SERVING_UP') : t('MANAGER_RM_SERVING_DOWN')) + ' · ' + t('MANAGER_RM_FRAMES') + ' ' + s.remotes.ports.frames + ' · ' + t('MANAGER_RM_CHANNEL') + ' ' + s.remotes.ports.channel + ' · ' + t('MANAGER_RM_BEACON') + ' ' + s.remotes.ports.beacon +
                 ' · ' + s.remotes.receiving + ' ' + t('MANAGER_ST_RECEIVING') + (s.remotes.problem ? ' · ' + t('MANAGER_RM_PROBLEM') + ' ' + s.remotes.problem : '')],
               ['MANAGER_ST_REMOTES_CONNECTED', !s.remoteList || !s.remoteList.length ? t('MANAGER_RM_NONE') : s.remoteList.map(function (r) {
-                return r.name + ' · ' + (r.product || 'Glass') + ' ' + (r.version || '?') + (r.behind === true ? ' · ' + t('MANAGER_RM_BEHIND').replace('{product}', r.product).replace('{latest}', r.latest) : r.behind === false ? ' · ' + t('MANAGER_ST_UP_TO_DATE') : '');
+                return r.name + ' · ' + (r.product || 'Glass') + ' ' + (r.version || '?') + (r.behind === true ? ' · ' + t('MANAGER_RM_BEHIND').replace('{product}', r.product).replace('{latest}', r.latest) : r.behind === false ? ' · ' + t('MANAGER_ST_UP_TO_DATE') : '') +
+                  (r.clockOffMin ? ' · ' + t(r.clockOffMin > 0 ? 'MANAGER_ST_REMOTE_CLOCK_AHEAD' : 'MANAGER_ST_REMOTE_CLOCK_BEHIND').replace('{minutes}', Math.abs(r.clockOffMin)) : '');
               }).join('\n')]
             ]],
             ['MANAGER_ST_SECTION_FACE', [

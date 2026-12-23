@@ -173,13 +173,24 @@ function evo(f) {
   };
 }
 
+// From how far a remote's clock is said to be off the player's, in seconds:
+// a display lets go of a forecast by its own clock. The sheet's row and
+// Find a problem's check both judge by it.
+const REMOTE_CLOCK_S = 5 * 60;
+
 // The remotes connected, each with what it is, its version and whether it
 // is behind the latest release of its product; `standing` is
-// remotebehind.standing, handed in so this stays pure.
+// remotebehind.standing, handed in so this stays pure. And its clock
+// against the player's, in seconds, ahead positive, where the remote said
+// its clock (null where it did not), and in whole minutes where it is off
+// (`clockOffMin`, ahead positive, null within REMOTE_CLOCK_S): what the
+// sheet's row says.
 function remoteRows(remotes, latest, standing) {
   return (Array.isArray(remotes) ? remotes : []).map(function (r) {
     const s = standing ? standing(r, latest) : { product: null, version: null, latest: null, behind: null };
-    return { name: r.name || r.id || '?', product: s.product || null, version: s.version || null, latest: s.latest || null, behind: s.behind };
+    const ahead = typeof r.clockAheadS === 'number' ? r.clockAheadS : null;
+    const off = ahead !== null && Math.abs(ahead) >= REMOTE_CLOCK_S ? (ahead < 0 ? -1 : 1) * Math.round(Math.abs(ahead) / 60) : null;
+    return { name: r.name || r.id || '?', product: s.product || null, version: s.version || null, latest: s.latest || null, behind: s.behind, clockAheadS: ahead, clockOffMin: off };
   });
 }
 
@@ -271,4 +282,4 @@ function themeFonts(metersText, themeDir, fontPath, exists) {
   return themeFiles(metersText, themeDir, fontPath, exists).filter(function (f) { return OWN_FONT.test(f.key); }).map(function (f) { return { key: f.key, file: f.file, found: f.found }; });
 }
 
-module.exports = { evo, remoteRows, themeFonts, themeFiles, themeFilesSummary, fileIsOptional, keyMatches, older, unknownSkies, SKY_NAMES };
+module.exports = { evo, remoteRows, REMOTE_CLOCK_S, themeFonts, themeFiles, themeFilesSummary, fileIsOptional, keyMatches, older, unknownSkies, SKY_NAMES };

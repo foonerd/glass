@@ -244,6 +244,18 @@ test('remotes and the Face: serving, frames that do not arrive, pages without fr
   assert.deepStrictEqual(one(diagnose('remotes', f), 'receiving').with, { connected: 2, receiving: 1, port: 5580 });
   f = healthy(); f.status.face = { pages: 1, frames: false };
   assert.strictEqual(one(diagnose('remotes', f), 'face').kind, 'cause');
+  // A remote's clock against the player's: a display lets go of a forecast by its own.
+  const clocks = function (list) { const g = healthy(); g.status.remoteList = list; return diagnose('remotes', g).findings.filter(function (x) { return x.check === 'remote-clock'; }); };
+  assert.deepStrictEqual(clocks([]), [], 'no remote: nothing to say');
+  assert.deepStrictEqual(clocks([{ name: 'old', clockAheadS: null }]), [], 'a remote that does not say its clock');
+  assert.deepStrictEqual(clocks([{ name: 'hall', clockAheadS: 2 }, { name: 'desk', clockAheadS: -299 }, { name: 'old', clockAheadS: null }]),
+    [{ check: 'remote-clock', kind: 'ok', key: 'DIAG_REMOTE_CLOCKS', with: { remotes: 2 }, go: null }]);
+  assert.deepStrictEqual(clocks([{ name: 'hall', clockAheadS: 2 }, { name: 'tablet', clockAheadS: 3 * 3600 + 29 }]),
+    [{ check: 'remote-clock', kind: 'cause', key: 'DIAG_REMOTE_CLOCK_AHEAD', with: { name: 'tablet', minutes: 180, hours: 3 }, go: null }], 'ahead: the forecast leaves early, the furthest named');
+  assert.deepStrictEqual(clocks([{ name: 'pi', clockAheadS: -86400 }, { name: 'tablet', clockAheadS: 600 }]),
+    [{ check: 'remote-clock', kind: 'note', key: 'DIAG_REMOTE_CLOCK_BEHIND', with: { name: 'pi', minutes: 1440 }, go: null }], 'behind: it stays past its time');
+  const forecast = healthy(); forecast.status.remoteList = [{ name: 'tablet', clockAheadS: 900 }];
+  assert.strictEqual(diagnose('forecast', forecast).findings.filter(function (x) { return x.check === 'remote-clock'; }).length, 1, 'said under the forecast too');
   f.status.channel.status = 'pause';
   assert.strictEqual(one(diagnose('remotes', f), 'face').kind, 'note', 'nothing moves while nothing plays');
 });

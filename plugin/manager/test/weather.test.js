@@ -87,6 +87,24 @@ test('a forecast answer becomes now and today', function () {
   assert.strictEqual(weather.message(read).kind, 'weather');
 });
 
+test('a reading is said with the moment it ends, the same moment the keeper lets go of it', async function () {
+  const read = weather.reading(ANSWER, KRAKOW, 'C', 1760000000999);
+  const { until, kind, ...rest } = weather.message(read);
+  assert.deepStrictEqual([kind, rest], ['weather', read], 'the reading itself goes as it was');
+  assert.strictEqual(until, read.at + weather.STALE_MS / 1000, 'three hours from when it was read');
+  assert.strictEqual(weather.until(read), until);
+  // The keeper shows it to that second and not beyond.
+  const { forecast, world } = keeper(scratch(), [ANSWER]);
+  await forecast.start();
+  await forecast.set({ place: KRAKOW });
+  const said = world.pushed[world.pushed.length - 1];
+  assert.strictEqual(said.until, said.at + weather.STALE_MS / 1000, 'every reading pushed says its end');
+  world.now = said.until * 1000;
+  assert.notStrictEqual(forecast.state().reading, null, 'its last moment');
+  world.now = said.until * 1000 + 1;
+  assert.strictEqual(forecast.state().reading, null, 'over');
+});
+
 test('off until a place is chosen: nothing is asked, and the displays hear there is none', async function () {
   const { forecast, world } = keeper(scratch(), []);
   await forecast.start();

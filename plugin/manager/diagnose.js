@@ -11,6 +11,11 @@
 
 const SYMPTOMS = ['no-meters', 'not-moving', 'restarts', 'touch', 'screen', 'artwork', 'remotes', 'face', 'look', 'forecast', 'browse', 'play-here', 'movie', 'slow', 'other'];
 const graphicsFault = require('./graphics').fault;
+// How long a forecast reading holds, in seconds: the forecast's own word.
+const STALE_S = require('./weather').STALE_MS / 1000;
+// From how far a remote's clock is said to differ from the player's: the
+// sheet's own word, so the row and the check agree.
+const REMOTE_CLOCK_S = require('./sheetfacts').REMOTE_CLOCK_S;
 
 // A size as the sheet writes it, `1280x720`, as numbers; null for anything else.
 function sizeOf(text) {
@@ -388,6 +393,22 @@ const CHECKS = [
     }
   },
   {
+    // A display lets go of a forecast by its own clock, at the moment the
+    // player said the reading ends: a remote whose clock is not the
+    // player's does so that much early or late. The remote whose clock is
+    // furthest off is named, from five minutes.
+    id: 'remote-clock', symptoms: ['remotes', 'forecast'],
+    run(f) {
+      const said = (Array.isArray(f.status.remoteList) ? f.status.remoteList : []).filter(function (r) { return typeof r.clockAheadS === 'number'; });
+      if (!said.length) return null;
+      const worst = said.reduce(function (a, b) { return Math.abs(b.clockAheadS) > Math.abs(a.clockAheadS) ? b : a; });
+      const minutes = Math.round(Math.abs(worst.clockAheadS) / 60);
+      if (Math.abs(worst.clockAheadS) < REMOTE_CLOCK_S) return ok('remote-clock', 'DIAG_REMOTE_CLOCKS', { remotes: said.length });
+      return worst.clockAheadS > 0 ? cause('remote-clock', 'DIAG_REMOTE_CLOCK_AHEAD', { name: worst.name, minutes, hours: STALE_S / 3600 })
+        : note('remote-clock', 'DIAG_REMOTE_CLOCK_BEHIND', { name: worst.name, minutes });
+    }
+  },
+  {
     id: 'face', symptoms: ['remotes'],
     run(f) {
       const face = f.status.face;
@@ -621,7 +642,7 @@ const CHECKS = [
       const error = w.error || '-';
       if (w.readingAgeS === null) return cause('forecast-reading', 'DIAG_FORECAST_NO_READING', { error });
       const minutes = Math.round(w.readingAgeS / 60);
-      if (w.readingAgeS > 3 * 3600) return cause('forecast-reading', 'DIAG_FORECAST_STALE', { minutes, error });
+      if (w.readingAgeS > STALE_S) return cause('forecast-reading', 'DIAG_FORECAST_STALE', { minutes, hours: STALE_S / 3600, error });
       if (w.error) return note('forecast-reading', 'DIAG_FORECAST_ERROR', { minutes, error: w.error });
       // The reading came from the second source: the first could not be reached, worth knowing on a network that blocks it.
       if (w.firstError && w.source) return note('forecast-reading', 'DIAG_FORECAST_SECOND', { minutes, source: w.source, error: w.firstError });

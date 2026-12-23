@@ -175,6 +175,10 @@ Channel.prototype.attach = function (conn) {
                     // The UDP port the remote hears frames on, for a probe of that path (from 0.9.10).
                     framesPort: (parseInt(r.frames_port, 10) >= 1 && parseInt(r.frames_port, 10) <= 65535) ? parseInt(r.frames_port, 10) : 0,
                     address: String(conn.remoteAddress || '').replace(/^::ffff:/, ''),
+                    // The remote's clock against the player's as its hello came, in
+                    // seconds, ahead positive; null from a remote that does not say
+                    // (before 0.11.83). A display lets go of a forecast by its own clock.
+                    clockAheadS: typeof message.clock === 'number' && isFinite(message.clock) ? Math.round(message.clock - Date.now() / 1000) : null,
                     since: new Date().toISOString()
                 };
                 self.logger.info(id + 'channel: remote ' + conn.remote.name + ' (' + conn.remote.address + ', ' + conn.remote.release + ')');

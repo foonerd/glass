@@ -3832,6 +3832,11 @@ pub struct Weather {
     /// When it was read, in seconds since 1970.
     #[serde(default)]
     pub at: i64,
+    /// Until when it is shown, in seconds since 1970, as the plugin says
+    /// (from Glass 0.11.83). Zero from a plugin that does not say: such a
+    /// reading is shown until the plugin clears it.
+    #[serde(default)]
+    pub until: i64,
     /// The next 24 hours from the next whole hour at the place, where the
     /// plugin gives them (from Glass 0.8.81).
     #[serde(default)]
@@ -3839,6 +3844,34 @@ pub struct Weather {
     /// The week from today, where the plugin gives it (from Glass 0.8.81).
     #[serde(default)]
     pub days: Vec<Day>,
+}
+
+#[cfg(test)]
+mod weather_tests {
+    use super::Weather;
+
+    #[test]
+    fn a_reading_holds_to_the_second_it_ends_and_one_that_does_not_say_holds() {
+        let reading = Weather {
+            until: 1_760_010_800,
+            ..Default::default()
+        };
+        assert!(reading.holds_at(1_760_000_000), "long before");
+        assert!(reading.holds_at(1_760_010_800), "its last second");
+        assert!(!reading.holds_at(1_760_010_801), "over");
+        assert!(Weather::default().holds_at(i64::MAX), "no end said");
+    }
+}
+
+impl Weather {
+    /// Whether the reading is still to be shown at `now_s`, seconds since
+    /// 1970 on this display's clock. The plugin clears a reading that is
+    /// over; a display it can no longer tell (a remote or a browser page
+    /// whose player went away, one that slept while the word waited) lets
+    /// go of it by this. One that does not say its end holds.
+    pub fn holds_at(&self, now_s: i64) -> bool {
+        self.until == 0 || now_s <= self.until
+    }
 }
 
 /// One hour of the forecast: the hour of the day, the temperature, the

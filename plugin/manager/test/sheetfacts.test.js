@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert');
-const { evo, remoteRows, themeFonts, themeFiles, themeFilesSummary, fileIsOptional, keyMatches, older, unknownSkies } = require('../sheetfacts');
+const { evo, remoteRows, REMOTE_CLOCK_S, themeFonts, themeFiles, themeFilesSummary, fileIsOptional, keyMatches, older, unknownSkies } = require('../sheetfacts');
 
 const NOW = Date.parse('2026-10-08T12:00:00Z');
 
@@ -176,12 +176,26 @@ test('the buttons as the face composes them: the user over the theme on show, ov
 
 test('the remotes each with their product, version and standing, through the standing handed in', () => {
   const standing = function (r, latest) { return { product: r.face ? 'glass-evo' : 'Glass', version: r.release, latest: latest.Glass, behind: r.release !== latest.Glass }; };
-  const rows = remoteRows([{ name: 'kitchen', release: '0.9.5' }, { id: 'abc', release: '0.9.4', face: 'glass-evo 0.2.4' }], { Glass: '0.9.5' }, standing);
+  const rows = remoteRows([{ name: 'kitchen', release: '0.9.5', clockAheadS: -412 }, { id: 'abc', release: '0.9.4', face: 'glass-evo 0.2.4' }], { Glass: '0.9.5' }, standing);
   assert.deepStrictEqual(rows, [
-    { name: 'kitchen', product: 'Glass', version: '0.9.5', latest: '0.9.5', behind: false },
-    { name: 'abc', product: 'glass-evo', version: '0.9.4', latest: '0.9.5', behind: true }
+    { name: 'kitchen', product: 'Glass', version: '0.9.5', latest: '0.9.5', behind: false, clockAheadS: -412, clockOffMin: -7 },
+    { name: 'abc', product: 'glass-evo', version: '0.9.4', latest: '0.9.5', behind: true, clockAheadS: null, clockOffMin: null }
   ]);
   assert.deepStrictEqual(remoteRows(null, {}, standing), []);
+});
+
+test('a remote\'s clock is said in minutes only from where it is off the player\'s, the same on both sides', () => {
+  const off = function (s) { return remoteRows([{ name: 'r', clockAheadS: s }], {}, null)[0].clockOffMin; };
+  assert.strictEqual(off(0), null);
+  assert.strictEqual(off(REMOTE_CLOCK_S - 1), null);
+  assert.strictEqual(off(-(REMOTE_CLOCK_S - 1)), null);
+  assert.strictEqual(off(REMOTE_CLOCK_S), 5);
+  assert.strictEqual(off(-REMOTE_CLOCK_S), -5);
+  assert.strictEqual(off(450), 8);
+  assert.strictEqual(off(-450), -8);
+  assert.strictEqual(off(4 * 3600), 240);
+  assert.strictEqual(off(undefined), null);
+  assert.strictEqual(off('300'), null);
 });
 
 test('a theme\'s own fonts are resolved as the display resolves them, each named once', () => {

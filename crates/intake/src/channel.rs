@@ -225,9 +225,14 @@ fn port_is_none(port: &u16) -> bool {
 }
 
 impl RemoteHello {
-    /// The line the plugin reads, newline included.
+    /// The line the plugin reads, newline included. It says this
+    /// machine's wall clock as the line is written (`clock`, seconds since
+    /// 1970): a forecast is let go of by the display's own clock, so the
+    /// plugin tells its user of a remote whose clock is not the player's.
     pub fn line(&self) -> String {
-        let mut line = serde_json::json!({ "kind": "hello", "remote": self }).to_string();
+        let clock = lead::epoch_nanos() / 1_000_000_000;
+        let mut line =
+            serde_json::json!({ "kind": "hello", "remote": self, "clock": clock }).to_string();
         line.push('\n');
         line
     }
@@ -1084,9 +1089,22 @@ mod tests {
         );
         assert!(channel.send(&Command::new("toggle")));
         let (hello, command) = server.join().unwrap();
+        assert!(hello.ends_with('\n'));
+        let said: Value = serde_json::from_str(&hello).unwrap();
         assert_eq!(
-            hello,
-            "{\"kind\":\"hello\",\"remote\":{\"frames_port\":5585,\"id\":\"kitchen\",\"name\":\"Kitchen\",\"page\":\"http://10.0.0.7:5583/\",\"release\":\"0.7.0\",\"screen\":[1280,720]}}\n"
+            said["remote"],
+            serde_json::json!({ "frames_port": 5585, "id": "kitchen", "name": "Kitchen", "page": "http://10.0.0.7:5583/", "release": "0.7.0", "screen": [1280, 720] })
+        );
+        assert_eq!(said["kind"], "hello");
+        // Its own wall clock as the line was written, for the plugin to
+        // hold against the player's.
+        let now = (lead::epoch_nanos() / 1_000_000_000) as i64;
+        let clock = said["clock"].as_i64().expect("the clock, in whole seconds");
+        assert!((now - 5..=now).contains(&clock), "{clock} against {now}");
+        assert_eq!(
+            said.as_object().unwrap().len(),
+            3,
+            "the kind, who it is and its clock: {hello}"
         );
         assert_eq!(command, "{\"kind\":\"command\",\"name\":\"toggle\"}\n");
     }
