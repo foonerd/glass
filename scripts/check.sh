@@ -183,6 +183,15 @@ echo "check: browser module runs"
 with_node scripts/face-module-check.js target/wasm32-unknown-unknown/face/glass_face.wasm plugin/templates/480x320
 
 echo "check: plugin"
+# A test makes no stamp from a clock that counts from the machine's start
+# or the program's: "a while ago" is then a moment before that start on a
+# machine not up that long, and a test that passes here throws on a build
+# machine that has just started. A test hands the code its clock
+# (plugin/manager/test/rings.test.js).
+if grep -rnE 'process\.hrtime|performance\.now|os\.uptime|process\.uptime' plugin/manager/test; then
+  echo "check: a plugin test reads a clock that counts from the machine's start; hand the code under test its clock" >&2
+  exit 1
+fi
 if command -v node >/dev/null 2>&1; then
   node --check plugin/index.js plugin/manager/face-page.js plugin/manager/facefeed.js
   node --test plugin/manager/test/*.test.js

@@ -36,8 +36,11 @@ const ALSA_FORMATS = {
 };
 
 // Every ring under `dir` (/dev/shm unless given), the most recently
-// written first; a file that is no ring, or going away, is left out.
-async function readRings(dir) {
+// written first; a file that is no ring, or going away, is left out. A
+// ring's age is told against `now`, a reading in nanoseconds of the clock
+// the tap stamps its writes with (the system's monotonic clock, which
+// counts from the machine's start): this moment's unless one is given.
+async function readRings(dir, now) {
   dir = dir || RING_DIR;
   let names = [];
   try {
@@ -45,7 +48,7 @@ async function readRings(dir) {
   } catch (e) {
     return [];
   }
-  const now = process.hrtime.bigint();
+  if (typeof now !== 'bigint') now = process.hrtime.bigint();
   const rings = [];
   for (const name of names) {
     let fd = null;
