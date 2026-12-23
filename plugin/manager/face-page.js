@@ -620,7 +620,14 @@
     face.streamAt = Date.now();
     face.heardAt = 0;
     var heard = function () { if (face.stream === stream) face.heardAt = Date.now(); };
-    stream.onopen = heard;
+    stream.onopen = function () {
+      heard();
+      // The player is there: at every opening after the page's first,
+      // Play here follows it (a feed event is no opening: the feed says one
+      // each time the frames come or go as well).
+      if (face.stream === stream && ph.opened) phBack();
+      ph.opened = true;
+    };
     stream.addEventListener('alive', heard);
     if (!face.streamWatch) face.streamWatch = setInterval(watchStream, 1000);
     stream.addEventListener('hop', function (e) {
@@ -690,6 +697,7 @@
     stream.close();
     face.stream = null;
     if (face.ready) say(face.t('MANAGER_FACE_WAITING'));
+    phGone();
     connect();
   }
 
@@ -894,14 +902,34 @@
   // its screen locked and shows the track on its lock screen. The control
   // shows only where the player's switch is on. The wire is outcast's
   // contract; pcm.js decodes the frames.
+  //
+  // The sound follows a player that goes and comes back. A link that ended
+  // asks the player's word: the switch gone off is the end of it, and a
+  // player that does not answer is away, not switched off, so the sound
+  // stays wanted and is reached for again. A player that went without a
+  // word ends no link, and a browser gives the page no check of its own in
+  // time: the page's event stream is the check (the stream's watch above),
+  // and the sound's link follows it, let go with the stream where it is
+  // silent too and reached for anew when the stream opens again.
+  //
+  // A try got through when the player's sound server said its hello: the
+  // waits between tries start anew then, and not at a link that only
+  // opened. A player that has its listeners opens the link, says the word
+  // full and closes it: that word stands in the line through the tries
+  // that follow, each after a longer wait, until one gets through.
   var PH_LEAD = 0.25;
-  var ph = { available: false, wanted: false, ws: null, ctx: null, gain: null, dest: null, el: null, segment: null, at: 0, retry: null, backoff: 1000, state: '', rateRefused: 0, gainValue: 0.8 };
+  var PH_SILENT_MS = 5000;
+  var ph = { available: false, wanted: false, ws: null, ctx: null, gain: null, dest: null, el: null, segment: null, at: 0, retry: null, backoff: 1000, full: false, state: '', rateRefused: 0, gainValue: 0.8, heardAt: 0, opened: false };
 
+  // While the page waits for its player the state line is that word's:
+  // what the sound does is kept and told to the face, and said in the line
+  // once the player is heard again.
   function phSay(key, fill) {
     var text = key ? face.t(key) : '';
     if (fill) Object.keys(fill).forEach(function (k) { text = text.replace('{' + k + '}', fill[k]); });
     ph.state = key || '';
-    say(text, key === 'MANAGER_PLAY_HERE_OFF' || key === 'MANAGER_PLAY_HERE_UNAVAILABLE' || key === 'MANAGER_PLAY_HERE_FULL' || key === 'MANAGER_PLAY_HERE_RATE');
+    var waiting = !!face.stream && !face.heardAt;
+    if (!waiting) say(text, key === 'MANAGER_PLAY_HERE_OFF' || key === 'MANAGER_PLAY_HERE_UNAVAILABLE' || key === 'MANAGER_PLAY_HERE_FULL' || key === 'MANAGER_PLAY_HERE_RATE');
     phTell();
   }
 
@@ -933,13 +961,20 @@
     if (g) { g.classList.toggle('hidden', !(ph.available && ph.wanted)); g.setAttribute('aria-label', face.t('MANAGER_PLAY_HERE_GAIN')); }
   }
 
-  // Whether the player serves its sound now: the switch on and the lite there.
+  // Whether the player serves its sound now: the switch on and the lite
+  // there. Resolves to whether the player answered: when it did not (it is
+  // off, restarting, out of reach, or something on the way answered in its
+  // place), what was known of it stands.
   function phAsk() {
-    return fetch('/api/play-here').then(function (r) { return r.ok ? r.json() : null; }).then(function (p) {
-      ph.available = !!(p && p.on && p.available);
-      phButton();
-      phTell();
-    }).catch(function () { ph.available = false; phButton(); phTell(); });
+    return fetch('/api/play-here').then(function (r) {
+      if (!r.ok) return false;
+      return r.json().then(function (p) {
+        ph.available = !!(p && p.on && p.available);
+        phButton();
+        phTell();
+        return true;
+      });
+    }).catch(function () { return false; });
   }
 
   function phStart() {
@@ -974,9 +1009,12 @@
     ws.binaryType = 'arraybuffer';
     ph.ws = ws;
     ph.segment = null; ph.at = 0;
-    phSay('MANAGER_PLAY_HERE_CONNECTING');
-    ws.onopen = function () { ph.backoff = 1000; if (!ph.segment) phSay('MANAGER_PLAY_HERE_WAITING'); };
+    ph.heardAt = 0;
+    if (!ph.full) phSay('MANAGER_PLAY_HERE_CONNECTING');
+    ws.onopen = function () { if (ph.ws !== ws) return; ph.heardAt = Date.now(); };
     ws.onmessage = function (e) {
+      if (ph.ws !== ws) return;
+      ph.heardAt = Date.now();
       if (typeof e.data === 'string') { phText(e.data); return; }
       phPcm(e.data);
     };
@@ -985,26 +1023,67 @@
       if (ph.ws !== ws) return;
       ph.ws = null; ph.segment = null; ph.at = 0;
       if (!ph.wanted) return;
-      var full = ph.state === 'MANAGER_PLAY_HERE_FULL';
+      var full = ph.full;
       // The player's word before trying again: the switch gone off is the
-      // end of it; anything else is tried again with a backoff of a second
-      // or two (the lite leaves when nobody listens and comes back on the
-      // next ask).
-      phAsk().then(function () {
-        if (!ph.wanted) return;
-        if (!ph.available) { ph.wanted = false; phButton(); phSay('MANAGER_PLAY_HERE_OFF'); return; }
+      // end of it. Anything else is tried again with a backoff of a second
+      // or two: a link that only ended (the lite leaves when nobody listens
+      // and comes back on the next ask), and a player that does not answer,
+      // which is away and not switched off.
+      phAsk().then(function (answered) {
+        // Stopped meanwhile, or reached for already by the stream's return.
+        if (!ph.wanted || ph.ws) return;
+        if (answered && !ph.available) { ph.wanted = false; phButton(); phSay('MANAGER_PLAY_HERE_OFF'); return; }
         phSay(full ? 'MANAGER_PLAY_HERE_FULL' : 'MANAGER_PLAY_HERE_CONNECTING');
+        if (ph.retry) clearTimeout(ph.retry);
         ph.retry = setTimeout(phConnect, ph.backoff);
         ph.backoff = Math.min(ph.backoff * 2, 4000);
       });
     };
   }
 
+  // Whether the sound's link is known to be there: open, and a word or
+  // sound came on it within the last seconds. A player that stands still
+  // sends nothing on it, so a silent link may as well be a dead one, and
+  // letting it go costs no sound.
+  function phAlive() {
+    return !!ph.ws && ph.ws.readyState === 1 && Date.now() - ph.heardAt <= PH_SILENT_MS;
+  }
+
+  // The link let go from here, with no word of its end awaited: a dead one
+  // would say it in minutes. The sound stays wanted.
+  function phDrop() {
+    var ws = ph.ws;
+    ph.ws = null; ph.segment = null; ph.at = 0; ph.full = false;
+    if (ph.retry) { clearTimeout(ph.retry); ph.retry = null; }
+    if (ws) { try { ws.close(); } catch (e) { /* closed already */ } }
+  }
+
+  // The page gave its event stream up: the player is not heard. A sound
+  // link not known to be there, or a try that hangs, is the same lost
+  // link; one that still brings sound is left alone.
+  function phGone() {
+    if (ph.ws && !phAlive()) phDrop();
+  }
+
+  // The page's event stream opened anew: the player is there. A sound that
+  // is wanted is reached for at once, in the place of a link not known to
+  // be there; a page that does not play asks the player's word again, so
+  // its button follows the player's switch.
+  function phBack() {
+    if (!ph.wanted) { phAsk(); return; }
+    if (ph.ws && !phAlive()) phDrop();
+    if (!ph.ws) phConnect();
+  }
+
   function phText(text) {
     var m = null;
     try { m = JSON.parse(text); } catch (e) { return; }
     if (!m || typeof m.type !== 'string') return;
-    if (m.type === 'segment') {
+    if (m.type === 'hello') {
+      // The player's sound server, first on a link it takes: through.
+      ph.full = false; ph.backoff = 1000;
+      phSay('MANAGER_PLAY_HERE_WAITING');
+    } else if (m.type === 'segment') {
       ph.segment = m; ph.at = 0; ph.rateRefused = 0;
       phSay(m.one_bit ? 'MANAGER_PLAY_HERE_DSD' : 'MANAGER_PLAY_HERE_PLAYING');
     } else if (m.type === 'end') {
@@ -1013,6 +1092,7 @@
     } else if (m.type === 'gap') {
       ph.at = 0;
     } else if (m.type === 'full') {
+      ph.full = true;
       phSay('MANAGER_PLAY_HERE_FULL');
     }
   }
@@ -1040,7 +1120,7 @@
   }
 
   function phStop() {
-    ph.wanted = false;
+    ph.wanted = false; ph.full = false;
     if (ph.retry) { clearTimeout(ph.retry); ph.retry = null; }
     if (ph.ws) { var ws = ph.ws; ph.ws = null; try { ws.close(); } catch (e) { /* closed already */ } }
     ph.segment = null; ph.at = 0;

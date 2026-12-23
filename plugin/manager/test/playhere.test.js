@@ -3,9 +3,11 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const http = require('http');
+const net = require('net');
 const path = require('path');
 const childProcess = require('child_process');
 const { PlayHere, ROUTE } = require('../playhere');
+const alive = require('../alive');
 
 const STANDIN = path.join(__dirname, 'fixtures', 'lite-standin.js');
 const quiet = { info() {}, warn() {}, error() {} };
@@ -17,7 +19,7 @@ function make(options) {
   const env = Object.assign({}, process.env, options.env || {});
   const spawn = (bin, args, opts) => childProcess.spawn(process.execPath, [STANDIN].concat(args), Object.assign({}, opts, { env }));
   return new PlayHere({
-    binary: process.execPath, logger: quiet, spawn,
+    binary: process.execPath, logger: quiet, spawn, watch: options.watch,
     on: () => (options.on === undefined ? true : options.on),
     cap: () => options.cap || 0,
     idle: options.idle || 30, max: options.max || 8
@@ -120,6 +122,35 @@ test('the route proxies a WebSocket to the lite: the handshake, the text frames 
     ph.stop('test over');
     server.close();
   }
+});
+
+test('a listener\'s link checks that its other end is there, and one found gone is told to the lite as a listener that left', async () => {
+  const watched = [];
+  const ph = make({ watch: (socket) => { watched.push(socket); return true; } });
+  const { server, port } = await serve(ph);
+  try {
+    const got = await ask(port, ROUTE);
+    assert.strictEqual(got.status, 101);
+    assert.strictEqual(watched.length, 1, 'asked once, as the listener\'s ask arrives');
+    assert.ok(watched[0] instanceof net.Socket);
+    assert.notStrictEqual(watched[0], got.socket, 'the Manager\'s end of the link, not the listener\'s');
+    await collect(got.socket, got.head, 2);
+    await wait(100);
+    assert.strictEqual(ph.view().listeners, 1);
+    // The asks stayed unanswered: the system ends the link with an error,
+    // and nothing came from the listener's side.
+    got.socket.on('error', () => { /* the Manager's end went first */ });
+    watched[0].destroy(Object.assign(new Error('read ETIMEDOUT'), { code: 'ETIMEDOUT' }));
+    await wait(200);
+    assert.strictEqual(ph.view().listeners, 0, 'the lite saw the listener go');
+  } finally {
+    ph.stop('test over');
+    server.close();
+  }
+});
+
+test('the check of a listener\'s link is the one the channel\'s links use', () => {
+  assert.strictEqual(make().watch, alive.watch);
 });
 
 test('while the switch is off the route refuses with 403 and no lite is started', async () => {

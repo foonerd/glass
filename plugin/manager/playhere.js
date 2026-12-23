@@ -9,11 +9,21 @@
 // journal. The wire is outcast's contract (docs/outcast-lite.md inside the
 // lite's archive), not restated here: the Manager carries the bytes both
 // ways and reads nothing of them.
+//
+// A listener that went without a word (its machine switched off, asleep,
+// out of the network's reach) ends no link, and while the player stands
+// still nothing is sent that would find it gone: it stood as a listener
+// for good, one of the eight, and the lite never left. So the listener's
+// link checks its other end (alive.js); when the asks stay unanswered the
+// link is over, the lite is told as for any listener that left, and leaves
+// by itself after its idle time. While the player plays, the lite's own
+// rule ends such a listener: one that takes no bytes is closed.
 
 const fs = require('fs');
 const net = require('net');
 const readline = require('readline');
 const childProcess = require('child_process');
+const alive = require('./alive');
 
 // The one route; every other upgrade asked of the Manager is refused.
 const ROUTE = '/anymote/listen';
@@ -31,13 +41,14 @@ const VERSION_SHAPE = /^[0-9]{1,3}$/;
 
 class PlayHere {
   // options: binary (the lite's path), logger, on() (the switch), cap()
-  // (the rate cap, 0 for none), and for tests spawn(), idle, max.
+  // (the rate cap, 0 for none), and for tests spawn(), idle, max, watch().
   constructor(options) {
     this.binary = options.binary;
     this.logger = options.logger;
     this.isOn = options.on;
     this.capOf = options.cap;
     this.spawnFn = options.spawn || childProcess.spawn;
+    this.watch = options.watch || alive.watch;
     this.idle = options.idle || IDLE_SECONDS;
     this.max = options.max || MAX_LISTENERS;
     this.child = null;
@@ -206,6 +217,8 @@ class PlayHere {
       try { socket.end('HTTP/1.1 ' + code + ' ' + text + '\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'); } catch (e) { socket.destroy(); }
     };
     socket.on('error', function () { /* the far side went; the pipe ends */ });
+    // The listener's end is asked for a sign of life from here on.
+    self.watch(socket);
     if (self.isOn() !== true) return refuse(403, 'Forbidden');
     if (!self.available()) return refuse(503, 'Service Unavailable');
     const key = String(req.headers['sec-websocket-key'] || '');

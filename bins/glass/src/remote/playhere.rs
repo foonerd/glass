@@ -45,7 +45,11 @@ const BACKOFF: [Duration; 3] = [
 /// How long a connect may take.
 const CONNECT: Duration = Duration::from_secs(3);
 /// A read waits this long for a frame before the thread looks at its stop
-/// flag and pings the player; a player that stands still sends nothing.
+/// flag and pings the player; a player that stands still sends nothing, and
+/// its sound server answers a ping. A ping that brought nothing within
+/// another such wait is a player that went without a word (its power lost,
+/// out of the network's reach): the link is over, on every system alike,
+/// between one and two waits after the player's last word.
 const READ: Duration = Duration::from_secs(5);
 /// The route the player's Manager proxies to its sound server.
 pub const ROUTE: &str = "/anymote/listen";
@@ -333,6 +337,11 @@ impl Listener {
     /// Started towards `host:port`, the Manager's; the thread tries again
     /// with a backoff whenever the connection ends, until stopped.
     pub fn start(host: &str, port: u16, gain: u8) -> Self {
+        Self::start_with(host, port, gain, READ)
+    }
+
+    /// As `start`, with the wait of a read given: the tests' clock.
+    fn start_with(host: &str, port: u16, gain: u8, read: Duration) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let socket = Arc::new(Mutex::new(None));
         let mut ring = Ring::new();
@@ -344,7 +353,7 @@ impl Listener {
                 (host.to_string(), stop.clone(), socket.clone(), ring.clone());
             thread::Builder::new()
                 .name("play-here".into())
-                .spawn(move || listen(&host, port, &stop, &socket, &ring, &sender))
+                .spawn(move || listen(&host, port, read, &stop, &socket, &ring, &sender))
                 .ok()
         };
         Self {
@@ -391,7 +400,7 @@ fn wait(how_long: Duration, stop: &AtomicBool) {
     }
 }
 
-fn connect(host: &str, port: u16) -> Result<TcpStream, String> {
+fn connect(host: &str, port: u16, read: Duration) -> Result<TcpStream, String> {
     let addresses = (host, port)
         .to_socket_addrs()
         .map_err(|e| format!("{host}: {e}"))?;
@@ -400,7 +409,7 @@ fn connect(host: &str, port: u16) -> Result<TcpStream, String> {
         match TcpStream::connect_timeout(&address, CONNECT) {
             Ok(stream) => {
                 let _ = stream.set_nodelay(true);
-                let _ = stream.set_read_timeout(Some(READ));
+                let _ = stream.set_read_timeout(Some(read));
                 return Ok(stream);
             }
             Err(e) => last = format!("{address}: {e}"),
@@ -411,10 +420,12 @@ fn connect(host: &str, port: u16) -> Result<TcpStream, String> {
 
 /// The thread: connect, take the frames into the ring, say what happens,
 /// try again after a wait; until the stop flag, which the shut socket
-/// makes immediate.
+/// makes immediate. `read` is how long a read waits for the player's next
+/// word before the player is pinged, and how long the ping has.
 fn listen(
     host: &str,
     port: u16,
+    read: Duration,
     stop: &AtomicBool,
     socket: &Mutex<Option<TcpStream>>,
     ring: &Mutex<Ring>,
@@ -427,7 +438,7 @@ fn listen(
     };
     while !stop.load(Ordering::Acquire) {
         say(Word::Reaching);
-        let stream = match connect(host, port) {
+        let stream = match connect(host, port, read) {
             Ok(stream) => stream,
             Err(e) => {
                 say(Word::Unreachable(e));
@@ -453,30 +464,44 @@ fn listen(
                 continue;
             }
         };
-        tries = 0;
         let mut shape: Option<Shape> = None;
+        // A ping is out and nothing has come since.
+        let mut asked = false;
         loop {
             let message = match ws.read() {
                 Ok(message) => message,
-                // Nothing for a while: the player stands still, or is gone;
-                // a ping tells the two apart in time, and the stop flag is
-                // looked at.
+                // Nothing for a while: the player stands still, or is gone.
+                // A ping tells the two apart: the player's sound server
+                // answers one, so a ping that brought nothing by the next
+                // wait is a player that went, and the link is over. The
+                // stop flag is looked at.
                 Err(tungstenite::Error::Io(e))
                     if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
                 {
                     if stop.load(Ordering::Acquire)
+                        || asked
                         || ws.send(Message::Ping(Vec::new().into())).is_err()
                     {
                         break;
                     }
+                    asked = true;
                     continue;
                 }
                 Err(_) => break,
             };
+            // Any word of the player's, the ping's answer among them.
+            asked = false;
             match message {
                 Message::Text(text) => {
                     match parse_text(&text).unwrap_or_else(|_| Event::Other(text.to_string())) {
-                        Event::Hello { version, .. } => say(Word::Hello(version)),
+                        // The try got through: the waits start anew. A link
+                        // that opens and ends with no hello (the player has
+                        // its eight listeners and says full) did not, and
+                        // the next try waits longer.
+                        Event::Hello { version, .. } => {
+                            tries = 0;
+                            say(Word::Hello(version));
+                        }
                         Event::Segment(segment) => {
                             ring.lock()
                                 .unwrap_or_else(|e| e.into_inner())
@@ -550,6 +575,30 @@ impl State {
             State::NoSoundServer => "the player has no sound server in its build".to_string(),
             State::Unreachable(why) => format!("not reachable: {why}"),
             State::NoOutput(why) => format!("no audio output here: {why}"),
+        }
+    }
+
+    /// As a try at the player's sound begins. What the last try was told at
+    /// the player's door (not reachable, the switch off, no sound server,
+    /// too many listeners) stands in words until a try gets through: a
+    /// player that is off is said once and steadily, not as reaching and
+    /// not reachable by turns at every try.
+    fn trying(&self) -> State {
+        match self {
+            State::Unreachable(_) | State::OffOnPlayer | State::NoSoundServer | State::Full => {
+                self.clone()
+            }
+            _ => State::Reaching,
+        }
+    }
+
+    /// As a link to the player's sound ends. One the player ended with the
+    /// word that it has its listeners stays that word; any other is a sound
+    /// to be reached again.
+    fn closed(&self) -> State {
+        match self {
+            State::Full => State::Full,
+            _ => State::Reaching,
         }
     }
 }
@@ -697,8 +746,9 @@ pub struct Run {
     state: State,
     /// What the face was last told: on and the gain.
     told: Option<(bool, u8)>,
-    /// The last words written to the journal, written once per change.
-    said: String,
+    /// What the sound was doing when the journal was last told: its kind,
+    /// written once per change.
+    said: Option<std::mem::Discriminant<State>>,
     /// The ALSA device named for a bit-perfect output; empty is the
     /// system's output. Linux alone has such a device to open.
     #[cfg(target_os = "linux")]
@@ -722,13 +772,26 @@ impl Run {
             shape: None,
             state: State::Off,
             told: None,
-            said: String::new(),
+            said: None,
             #[cfg(target_os = "linux")]
             device,
             #[cfg(target_os = "linux")]
             direct: None,
             through: String::new(),
         }
+    }
+
+    /// Whether what the sound is doing changed since the journal was last
+    /// told: its kind and not its details, so a player that stays out of
+    /// reach is one line, whatever reason each try of its own gives. The
+    /// Status panel has the words as they are now.
+    fn changed(&mut self) -> bool {
+        let kind = std::mem::discriminant(&self.state);
+        if self.said == Some(kind) {
+            return false;
+        }
+        self.said = Some(kind);
+        true
     }
 
     /// Both outputs shut; the next segment opens one again.
@@ -863,7 +926,7 @@ impl Run {
             let ring = listener.ring.clone();
             for word in listener.words() {
                 match word {
-                    Word::Reaching => self.state = State::Reaching,
+                    Word::Reaching => self.state = self.state.trying(),
                     Word::Hello(version) => {
                         logline::say!(
                             Info,
@@ -896,7 +959,7 @@ impl Run {
                     Word::Unreachable(why) => self.state = State::Unreachable(why),
                     Word::Closed => {
                         self.close_outputs();
-                        self.state = State::Reaching;
+                        self.state = self.state.closed();
                     }
                 }
             }
@@ -957,9 +1020,8 @@ impl Run {
             (State::Playing | State::Waiting | State::Still, Some(shape)) => shape_words(shape),
             _ => String::new(),
         };
-        if words != self.said {
+        if self.changed() {
             logline::say!(Info, "remotes", "play here: {words}");
-            self.said = words.clone();
         }
         let output = if self.any_output() {
             self.through.clone()
@@ -1233,6 +1295,281 @@ mod tests {
         }
         assert!(said.contains(&Word::Refused(403)), "{said:?}");
         listener.stop();
+        let _ = server.join();
+    }
+
+    #[test]
+    fn a_player_out_of_reach_is_said_once_and_steadily_through_every_try() {
+        // A try begins: reaching, from every state but one.
+        for state in [
+            State::Off,
+            State::Waiting,
+            State::Playing,
+            State::Still,
+            State::Reaching,
+        ] {
+            assert_eq!(state.trying(), State::Reaching, "{state:?}");
+        }
+        // What a try was told at the player's door stands until one gets
+        // through.
+        for state in [
+            State::Unreachable("x: timed out".into()),
+            State::OffOnPlayer,
+            State::NoSoundServer,
+            State::Full,
+        ] {
+            assert_eq!(state.trying(), state, "{state:?}");
+        }
+        // A link that ends: the sound is to be reached again, but for the
+        // one the player ended with the word that it has its listeners.
+        for state in [
+            State::Waiting,
+            State::Playing,
+            State::Still,
+            State::PlayerOnly,
+            State::Reaching,
+            State::NoOutput("x".into()),
+        ] {
+            assert_eq!(state.closed(), State::Reaching, "{state:?}");
+        }
+        assert_eq!(State::Full.closed(), State::Full);
+
+        // The journal's line: once per kind of what the sound is doing.
+        let mut run = Run::new(String::new());
+        run.state = State::Reaching;
+        assert!(run.changed());
+        assert!(!run.changed(), "nothing changed: no second line");
+        run.state = State::Unreachable("x: timed out".into());
+        assert!(run.changed());
+        // Every try of a night with the player off, its reason its own.
+        for why in ["x: no route to host", "x: timed out", "x: refused"] {
+            run.state = run.state.trying();
+            assert!(!run.changed(), "a try is no change");
+            run.state = State::Unreachable(why.into());
+            assert!(!run.changed(), "nor is its reason: {why}");
+            assert_eq!(run.state.words(), format!("not reachable: {why}"));
+        }
+        // The player is back.
+        run.state = State::Waiting;
+        assert!(run.changed());
+    }
+
+    /// A stand-in sound server for one listener: the upgrade taken, then
+    /// `serve` with the socket until `done` is set.
+    fn stand_in_sound<F>(serve: F) -> (u16, Arc<AtomicBool>, JoinHandle<()>)
+    where
+        F: FnOnce(&mut tungstenite::WebSocket<TcpStream>, &AtomicBool) + Send + 'static,
+    {
+        let bound = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = bound.local_addr().unwrap().port();
+        let done = Arc::new(AtomicBool::new(false));
+        let server = {
+            let done = done.clone();
+            thread::spawn(move || {
+                if let Ok((stream, _)) = bound.accept() {
+                    if let Ok(mut ws) = tungstenite::accept(stream) {
+                        serve(&mut ws, &done);
+                    }
+                }
+                // The port stays bound and unanswered until the test is over.
+                while !done.load(Ordering::Acquire) {
+                    thread::sleep(Duration::from_millis(10));
+                }
+            })
+        };
+        (port, done, server)
+    }
+
+    /// The listener's words over `how_long`, or until `until` holds.
+    fn words_for(
+        listener: &Listener,
+        how_long: Duration,
+        until: impl Fn(&[Word]) -> bool,
+    ) -> Vec<Word> {
+        let started = Instant::now();
+        let mut said = Vec::new();
+        while started.elapsed() < how_long {
+            said.extend(listener.words());
+            if until(&said) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        said
+    }
+
+    #[test]
+    fn a_player_that_stands_still_and_answers_its_pings_is_held() {
+        // The server says nothing of its own and answers every ping, as the
+        // sound server of a player that stands still: fifteen waits pass
+        // and the link is the same one.
+        let (port, done, server) = stand_in_sound(|ws, done| {
+            let _ = ws
+                .get_ref()
+                .set_read_timeout(Some(Duration::from_millis(20)));
+            while !done.load(Ordering::Acquire) {
+                // A read answers the pings that came.
+                match ws.read() {
+                    Ok(_) => {}
+                    Err(tungstenite::Error::Io(e))
+                        if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+                    Err(_) => break,
+                }
+            }
+        });
+        let wait = Duration::from_millis(100);
+        let mut listener = Listener::start_with("127.0.0.1", port, 80, wait);
+        let said = words_for(&listener, wait * 15, |_| false);
+        assert_eq!(said, vec![Word::Reaching], "one link, never over");
+        listener.stop();
+        done.store(true, Ordering::Release);
+        let _ = server.join();
+    }
+
+    #[test]
+    fn a_player_that_went_without_a_word_ends_the_link_at_the_second_wait() {
+        // The server takes the upgrade and then neither reads nor writes,
+        // with its socket open: a machine whose power went. The first wait
+        // sends the ping, the second finds it unanswered.
+        let (port, done, server) = stand_in_sound(|_ws, done| {
+            while !done.load(Ordering::Acquire) {
+                thread::sleep(Duration::from_millis(10));
+            }
+        });
+        let wait = Duration::from_millis(200);
+        let started = Instant::now();
+        let mut listener = Listener::start_with("127.0.0.1", port, 80, wait);
+        let said = words_for(&listener, Duration::from_secs(10), |said| {
+            said.contains(&Word::Closed)
+        });
+        let took = started.elapsed();
+        assert!(said.contains(&Word::Closed), "{said:?}");
+        assert!(
+            took >= wait * 2,
+            "not before the ping had its wait: {took:?}"
+        );
+        assert!(took < Duration::from_secs(5), "{took:?}");
+        listener.stop();
+        done.store(true, Ordering::Release);
+        let _ = server.join();
+    }
+
+    #[test]
+    fn a_sound_that_stops_with_no_word_ends_the_link_and_every_word_before_holds_it() {
+        // Words come for a while, slower than the wait at first (each ping
+        // between them is answered by the next word, not by a pong: the
+        // server never reads), then nothing more.
+        let wait = Duration::from_millis(200);
+        let (port, done, server) = stand_in_sound(move |ws, done| {
+            for _ in 0..4 {
+                thread::sleep(wait + wait / 2);
+                let _ = ws.send(Message::Binary(vec![0u8; 8].into()));
+            }
+            while !done.load(Ordering::Acquire) {
+                thread::sleep(Duration::from_millis(10));
+            }
+        });
+        let started = Instant::now();
+        let mut listener = Listener::start_with("127.0.0.1", port, 80, wait);
+        let said = words_for(&listener, Duration::from_secs(10), |said| {
+            said.contains(&Word::Closed)
+        });
+        let took = started.elapsed();
+        assert!(said.contains(&Word::Closed), "{said:?}");
+        // The last word comes six waits in; a link that the words did not
+        // hold would be over at the second wait.
+        assert!(
+            took >= wait * 7,
+            "held through the four words, a wait and a half apart: {took:?}"
+        );
+        assert!(took < Duration::from_secs(8), "{took:?}");
+        listener.stop();
+        done.store(true, Ordering::Release);
+        let _ = server.join();
+    }
+
+    #[test]
+    fn a_player_with_its_listeners_is_tried_at_longer_waits_until_a_try_gets_through() {
+        // The sound server of a player that has its eight listeners: every
+        // try is taken, told the word full and closed, as the lite does it,
+        // until `full` is put down; from then on a try is told hello and
+        // held, with no ping answered.
+        let bound = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        bound.set_nonblocking(true).unwrap();
+        let port = bound.local_addr().unwrap().port();
+        let done = Arc::new(AtomicBool::new(false));
+        let full = Arc::new(AtomicBool::new(true));
+        let server = {
+            let (done, full) = (done.clone(), full.clone());
+            thread::spawn(move || {
+                let mut held = Vec::new();
+                while !done.load(Ordering::Acquire) {
+                    let Ok((stream, _)) = bound.accept() else {
+                        thread::sleep(Duration::from_millis(10));
+                        continue;
+                    };
+                    let _ = stream.set_nonblocking(false);
+                    let Ok(mut ws) = tungstenite::accept(stream) else {
+                        continue;
+                    };
+                    if full.load(Ordering::Acquire) {
+                        let _ = ws.send(Message::Text(r#"{"type":"full"}"#.into()));
+                        let _ = ws.close(None);
+                        let _ = ws.flush();
+                    } else {
+                        let _ = ws.send(Message::Text(
+                            r#"{"type":"hello","version":"0.1.5","tag":"glass"}"#.into(),
+                        ));
+                        held.push(ws);
+                    }
+                }
+            })
+        };
+        let wait = Duration::from_millis(200);
+        let mut listener = Listener::start_with("127.0.0.1", port, 80, wait);
+        // A try at once, the next a second on, the third two seconds after
+        // that: two in two and a half seconds. Waits that began anew at
+        // every link that opened made it three, and one a second from then.
+        let said = words_for(&listener, Duration::from_millis(2500), |_| false);
+        assert_eq!(
+            said,
+            vec![
+                Word::Reaching,
+                Word::Full,
+                Word::Closed,
+                Word::Reaching,
+                Word::Full,
+                Word::Closed
+            ]
+        );
+        // A place is free: the third try gets through.
+        full.store(false, Ordering::Release);
+        let said = words_for(&listener, Duration::from_secs(5), |said| {
+            said.iter().any(|w| matches!(w, Word::Hello(_)))
+        });
+        assert_eq!(
+            said,
+            vec![Word::Reaching, Word::Hello("0.1.5".into())],
+            "through, and told nothing else"
+        );
+        // That link is over at its second silent wait (no ping is answered
+        // here), and the waits begin anew with it: the try after it comes a
+        // second on, not four.
+        let through = Instant::now();
+        let said = words_for(&listener, Duration::from_secs(8), |said| {
+            said.contains(&Word::Reaching)
+        });
+        assert!(
+            said.starts_with(&[Word::Closed, Word::Reaching]),
+            "{said:?}"
+        );
+        assert!(
+            through.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            through.elapsed()
+        );
+        listener.stop();
+        done.store(true, Ordering::Release);
         let _ = server.join();
     }
 }

@@ -3,7 +3,8 @@
 // remote display whose machine went without a word (its power lost, asleep,
 // out of the network's reach) says no goodbye, and a link nobody writes on
 // stands for ever: the player listed such a remote as connected until its
-// own restart. So the link asks the other end for a sign of life after
+// own restart, and counted a listener of Play here that went the same way
+// for good (playhere.js). So the link asks the other end for a sign of life after
 // AFTER_MS of silence and goes on asking; when the asks stay unanswered the
 // link is over, and its end comes as the link's own 'error' and 'close'.
 // This is TCP's own keepalive: the two systems ask and answer with nothing

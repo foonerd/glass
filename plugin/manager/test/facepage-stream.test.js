@@ -1,62 +1,11 @@
 'use strict';
 // The page's side of the event stream's check: the page script as it
-// ships, run with a browser's names stood in (a clock and timers the test
-// moves, an event stream the test speaks on). The module is never brought:
-// what is tested is when the page gives a stream up and asks anew.
+// ships, run with a browser's names stood in (fixtures/facepage-standin.js:
+// a clock and timers the test moves, an event stream the test speaks on).
+// What is tested is when the page gives a stream up and asks anew.
 const test = require('node:test');
 const assert = require('node:assert');
-const fs = require('fs');
-const path = require('path');
-const vm = require('vm');
-
-const source = fs.readFileSync(path.join(__dirname, '..', 'face-page.js'), 'utf8');
-
-function page() {
-  const p = { now: 1700000000000, intervals: new Map(), streams: [], next: 1 };
-  function EventSource(url) { this.url = url; this.listeners = {}; this.closed = false; this.onopen = null; this.onerror = null; p.streams.push(this); }
-  EventSource.prototype.addEventListener = function (name, fn) { this.listeners[name] = fn; };
-  EventSource.prototype.close = function () { this.closed = true; };
-  // The stream opens, says an event, or fails, as a browser would tell the
-  // page: only what the page listens for is told.
-  EventSource.prototype.opens = function () { if (this.onopen) this.onopen({}); };
-  EventSource.prototype.says = function (name, data) { if (this.listeners[name]) this.listeners[name]({ data: data }); };
-  EventSource.prototype.fails = function () { if (this.onerror) this.onerror({}); };
-  class PageDate extends Date { static now() { return p.now; } }
-  const nothing = function () {};
-  const window = { addEventListener: nothing };
-  const context = {
-    window: window,
-    document: { getElementById: function () { return null; }, addEventListener: nothing, hidden: false },
-    EventSource: EventSource,
-    Date: PageDate,
-    setInterval: function (fn, ms) { const id = p.next++; p.intervals.set(id, { fn: fn, ms: ms, at: p.now + ms }); return id; },
-    clearInterval: function (id) { p.intervals.delete(id); },
-    setTimeout: function () { return p.next++; },
-    clearTimeout: nothing,
-    requestAnimationFrame: function () { return p.next++; },
-    cancelAnimationFrame: nothing,
-    // Never answered: the module is not what is tested here.
-    fetch: function () { return new Promise(nothing); },
-    TextEncoder: TextEncoder,
-    TextDecoder: TextDecoder,
-    atob: atob,
-    console: console
-  };
-  vm.runInNewContext(source, context, { filename: 'face-page.js' });
-  p.face = window.GlassFace;
-  p.face.init({});
-  // The clock moves on, a second at a time, and every timer that is due runs.
-  p.pass = function (seconds) {
-    for (let s = 0; s < seconds; s++) {
-      p.now += 1000;
-      for (const timer of Array.from(p.intervals.values())) {
-        if (p.now >= timer.at) { timer.at = p.now + timer.ms; timer.fn(); }
-      }
-    }
-  };
-  p.live = function () { return p.streams.filter(function (s) { return !s.closed; }); };
-  return p;
-}
+const { page } = require('./fixtures/facepage-standin');
 
 test('a stream silent for three of the feed\'s periods is given up and asked for anew', () => {
   const p = page();
