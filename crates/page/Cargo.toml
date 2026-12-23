@@ -8,6 +8,7 @@ description = "The display's pipeline for a page in a browser, with room for a f
 
 [dependencies]
 lead = { path = "../lead" }
+logline = { path = "../logline" }
 plot = { path = "../plot" }
 expose = { path = "../expose" }
 intake = { path = "../intake" }

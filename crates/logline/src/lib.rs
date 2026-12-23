@@ -129,11 +129,35 @@ pub fn recent() -> Vec<(u64, String)> {
         .unwrap_or_else(|e| e.into_inner().iter().cloned().collect())
 }
 
-fn keep(level: Level, target: &str, text: &str) {
-    let at = std::time::SystemTime::now()
+/// Seconds since 1970 for a line that is kept. A machine has a clock to
+/// ask. A browser module has none, and the standard library's stops the
+/// module where it is asked: there the host says the time, as it says it
+/// for every frame ([`set_clock_s`]), and it is zero until it has.
+#[cfg(not(target_arch = "wasm32"))]
+fn now_s() -> u64 {
+    std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
-        .unwrap_or(0);
+        .unwrap_or(0)
+}
+
+#[cfg(target_arch = "wasm32")]
+static CLOCK_S: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(target_arch = "wasm32")]
+fn now_s() -> u64 {
+    CLOCK_S.load(Ordering::Relaxed)
+}
+
+/// The time of the lines kept from here on, in seconds since 1970: what a
+/// host without a system clock says before it steps a frame.
+#[cfg(target_arch = "wasm32")]
+pub fn set_clock_s(seconds: u64) {
+    CLOCK_S.store(seconds, Ordering::Relaxed);
+}
+
+fn keep(level: Level, target: &str, text: &str) {
+    let at = now_s();
     let word = match level {
         Level::Error => "error",
         Level::Warn => "warn",

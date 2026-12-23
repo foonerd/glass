@@ -447,8 +447,13 @@ impl Page {
     /// clock in milliseconds; the RGBA bytes stay as they are until the
     /// next frame.
     pub fn frame(&mut self, now_ms: u64) -> Option<&expose::Frame> {
+        // A browser module has no clock of its own: the page's is handed
+        // on to what keeps time, the display's and the log's.
         #[cfg(target_arch = "wasm32")]
-        lead::set_clock_us(now_ms.saturating_mul(1000));
+        {
+            lead::set_clock_us(now_ms.saturating_mul(1000));
+            logline::set_clock_s(now_ms / 1000);
+        }
         self.now_ms = now_ms;
         self.wall = Wall::at(now_ms as i64, self.zone.0, &self.zone.1);
         // A step the face asked for while it drew: taken before this frame.
@@ -604,6 +609,14 @@ pub mod host {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
             std::panic::set_hook(Box::new(|info| {
+                // The first stop is the cause. A stopped module still
+                // holds its page, so whatever the page calls after it
+                // stops on that alone: those words are not the answer.
+                static STOPPED: std::sync::atomic::AtomicBool =
+                    std::sync::atomic::AtomicBool::new(false);
+                if STOPPED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    return;
+                }
                 let text = format!("{info}");
                 ANSWER.with(|slot| *slot.borrow_mut() = text);
             }));

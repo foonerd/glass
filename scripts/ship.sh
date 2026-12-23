@@ -94,6 +94,8 @@ ship aarch64-unknown-linux-gnu armv8 aarch64-linux-gnu-strip
 echo "ship: browser module"
 cargo build --locked --profile face --target wasm32-unknown-unknown -p glass-face
 install -D -m 644 target/wasm32-unknown-unknown/face/glass_face.wasm plugin/face/glass-face.wasm
+# No module that can reach the system clock ships: a browser has none.
+sh scripts/face-module-gate.sh plugin/face/glass-face.wasm
 
 echo "ship: glibc"
 glibc_max() {

@@ -50,6 +50,9 @@ echo "check: browser module"
 # The face: the pipeline for a browser, linted and built for its own target.
 cargo clippy -p page -p glass-face --target wasm32-unknown-unknown --locked -- -D warnings
 cargo build -p glass-face --profile face --target wasm32-unknown-unknown --locked
+# A module that can reach the system clock is refused: a browser has none
+# to give, and the module stops where it asks (scripts/face-module-gate.sh).
+sh scripts/face-module-gate.sh target/wasm32-unknown-unknown/face/glass_face.wasm
 
 echo "check: documentation"
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
@@ -172,6 +175,12 @@ for (const file of files) {
 }
 console.log(files.length + ' plugin files parse');
 JS
+
+echo "check: browser module runs"
+# The module built above, run as a page runs it and taken through a
+# forecast reading's end, the moment the display writes to its log: every
+# frame must come (scripts/face-module-check.js).
+with_node scripts/face-module-check.js target/wasm32-unknown-unknown/face/glass_face.wasm plugin/templates/480x320
 
 echo "check: plugin"
 if command -v node >/dev/null 2>&1; then
