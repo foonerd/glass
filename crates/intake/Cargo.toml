@@ -17,6 +17,9 @@ sha2 = "0.10"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 ureq = "3.4.2"
+# The check that a remote's player is still there (TCP keepalive and the
+# limit for words on their way), which the standard library does not reach.
+socket2 = { version = "0.6.5", features = ["all"] }
 
 [lints]
 workspace = true

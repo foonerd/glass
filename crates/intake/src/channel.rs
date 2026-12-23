@@ -247,6 +247,44 @@ const RETRY: Duration = Duration::from_secs(2);
 const LINE_MAX: usize = 1 << 20;
 /// How long a TCP connect may take.
 const TCP_CONNECT: Duration = Duration::from_secs(2);
+/// A remote's link asks its player for a sign of life after this much
+/// silence,
+#[cfg(not(target_arch = "wasm32"))]
+const ALIVE_AFTER: Duration = Duration::from_secs(5);
+/// again this often while none comes,
+#[cfg(not(target_arch = "wasm32"))]
+const ALIVE_EVERY: Duration = Duration::from_secs(2);
+/// and is over when this many asks in a row went unanswered: eleven
+/// seconds from the player's last word.
+#[cfg(not(target_arch = "wasm32"))]
+const ALIVE_ASKS: u32 = 3;
+
+/// A remote's link checks that its player is still there. A player whose
+/// power went says no goodbye, and a link nobody writes on would stand for
+/// ever: the remote showing the last state, its page saying connected, deaf
+/// to the player's return. So the link asks the other end for a sign of
+/// life after [`ALIVE_AFTER`] of silence and every [`ALIVE_EVERY`] after,
+/// and is over when [`ALIVE_ASKS`] went unanswered; the read that follows
+/// fails and the channel tries for its player again. This is TCP's own
+/// keepalive: the two systems ask and answer with nothing said on the
+/// channel, so a player of any release is checked, and one that is only
+/// busy is never taken for gone. Where the system has a limit for words on
+/// their way (Linux, Android), what the remote said and the player never
+/// took ends the link in the same time; without it such a word holds the
+/// asks back until the system gives up on the word itself.
+#[cfg(not(target_arch = "wasm32"))]
+fn watch(stream: &TcpStream) -> std::io::Result<()> {
+    let link = socket2::SockRef::from(stream);
+    link.set_tcp_keepalive(
+        &socket2::TcpKeepalive::new()
+            .with_time(ALIVE_AFTER)
+            .with_interval(ALIVE_EVERY)
+            .with_retries(ALIVE_ASKS),
+    )?;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    link.set_tcp_user_timeout(Some(ALIVE_AFTER + ALIVE_EVERY * ALIVE_ASKS))?;
+    Ok(())
+}
 
 /// How a link to a player at `host:port` is made: the name resolved and
 /// each address tried, or none. It waits on the network, up to
@@ -435,6 +473,15 @@ impl Channel {
             return match ended {
                 Some(stream) if stream.set_nonblocking(true).is_ok() => {
                     let _ = stream.set_nodelay(true);
+                    // A link without the check is the link as it was: it
+                    // is taken up, and the log says what it lacks.
+                    if let Err(error) = watch(&stream) {
+                        logline::say!(
+                            Warn,
+                            "channel",
+                            "the link to the player cannot check that the player is there: {error}"
+                        );
+                    }
                     self.take_up(Link::Tcp(stream));
                     true
                 }
@@ -1418,6 +1465,38 @@ mod tests {
             "waited {waited:?} for a limit of 200 ms"
         );
         assert!(!channel.connected());
+    }
+
+    /// A player whose power went says no goodbye. The link asked nothing of
+    /// the other end, so the remote showed the last state for ever, said
+    /// connected, and never followed the player's return. Every link taken
+    /// up over TCP asks for signs of life, however it was made. (That
+    /// unanswered asks end the link is the system's own work: the journal's
+    /// proof takes a player off its network and reads the remote.)
+    #[test]
+    fn a_link_to_a_player_asks_for_signs_of_life() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut channel = Channel::tcp(address.to_string());
+        let started = Moment::now();
+        while !channel.connected() && started.elapsed() < Duration::from_secs(5) {
+            channel.pump();
+            thread::sleep(Duration::from_millis(5));
+        }
+        let Some(Link::Tcp(stream)) = channel.stream.as_ref() else {
+            panic!("no link over TCP was taken up");
+        };
+        let link = socket2::SockRef::from(stream);
+        assert!(link.keepalive().unwrap(), "the link asks at all");
+        assert_eq!(link.tcp_keepalive_time().unwrap(), ALIVE_AFTER);
+        assert_eq!(link.tcp_keepalive_interval().unwrap(), ALIVE_EVERY);
+        assert_eq!(link.tcp_keepalive_retries().unwrap(), ALIVE_ASKS);
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        assert_eq!(
+            link.tcp_user_timeout().unwrap(),
+            Some(ALIVE_AFTER + ALIVE_EVERY * ALIVE_ASKS),
+            "a word on its way is given up in the same time"
+        );
     }
 }
 

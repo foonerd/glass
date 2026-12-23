@@ -23,6 +23,7 @@ const os = require('os');
 const { Manager, DEFAULT_PORT: MANAGER_DEFAULT_PORT } = require('./manager/server');
 const { FaceFeed } = require('./manager/facefeed');
 const { advanced } = require('./manager/statenow');
+const alive = require('./manager/alive');
 const screenpower = require('./manager/screenpower');
 const browse = require('./manager/browse');
 const language = require('./manager/language');
@@ -296,6 +297,10 @@ Channel.prototype.listenTcp = function (port) {
     var self = this;
     self.tcpServer = net.createServer(function (conn) {
         conn.setNoDelay(true);
+        // A remote whose machine went without a word is found by the link
+        // itself and leaves the list; it stood there until the player's
+        // restart.
+        alive.watch(conn);
         self.attach(conn);
     });
     self.tcpError = null;
