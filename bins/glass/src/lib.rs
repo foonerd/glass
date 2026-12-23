@@ -878,6 +878,9 @@ fn session(
     let mut profile_painted = 0u64;
     let mut profile_boxes = 0u64;
     let mut profile_frames = 0u32;
+    // The longest of the sixty frames, from its start to its showing: an
+    // average hides a loop that stood still for a moment.
+    let mut profile_longest = 0u64;
     let mut profile_window = Instant::now();
     // Every picture the scene names, decoded once per file and box.
     let mut pictures = Pictures::default();
@@ -2456,6 +2459,8 @@ fn session(
             profile_loop[1] += stepped_at.duration_since(polled_at).as_micros() as u64;
             profile_loop[2] += rastered_at.duration_since(stepped_at).as_micros() as u64;
             profile_loop[3] += shown_at.duration_since(rastered_at).as_micros() as u64;
+            profile_longest =
+                profile_longest.max(shown_at.duration_since(frame_started).as_micros() as u64);
             profile_frames += 1;
             if profile_frames == 60 {
                 let n = u64::from(profile_frames);
@@ -2466,9 +2471,10 @@ fn session(
                 let achieved = n as f64 / profile_window.elapsed().as_secs_f64();
                 profile_window = Instant::now();
                 println!(
-                    "glass: profile per frame: {achieved:.1} fps, painters {}, painted {}% in {:.1} boxes, poll {}us, step {}us, raster {}us [{}], show {}us",
-                    motion.painters(), profile_painted * 100 / (n * u64::from(skin.width.max(1)) * u64::from(skin.height.max(1))), profile_boxes as f64 / n as f64, profile_loop[0] / n, profile_loop[1] / n, profile_loop[2] / n, stages.join(", "), profile_loop[3] / n
+                    "glass: profile per frame: {achieved:.1} fps, painters {}, painted {}% in {:.1} boxes, poll {}us, step {}us, raster {}us [{}], show {}us, longest frame {}us",
+                    motion.painters(), profile_painted * 100 / (n * u64::from(skin.width.max(1)) * u64::from(skin.height.max(1))), profile_boxes as f64 / n as f64, profile_loop[0] / n, profile_loop[1] / n, profile_loop[2] / n, stages.join(", "), profile_loop[3] / n, profile_longest
                 );
+                profile_longest = 0;
                 let moving: Vec<(&'static str, usize)> = motion
                     .memory()
                     .into_iter()

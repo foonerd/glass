@@ -1082,71 +1082,166 @@ fn player_get(path: &str) -> Option<String> {
     )
 }
 
-/// The track after `position` in the player's queue: title (or name),
-/// artist, album. Empty strings when there is none or the player does not answer.
-pub fn queue_next(position: i64) -> (String, String, String) {
-    let Some(body) = player_get("/api/v1/getQueue") else {
-        return Default::default();
-    };
-    let value: Value = match serde_json::from_str(&body) {
-        Ok(v) => v,
-        Err(_) => return Default::default(),
+/// A track of the player's queue as the player itself says it, for a
+/// display the plugin has pushed no queue to: its title (or name), artist
+/// and album, and its length in seconds, 0 where the player does not say.
+#[derive(Debug, Clone, PartialEq, Default)]
+struct AskedTrack {
+    title: String,
+    artist: String,
+    album: String,
+    duration: f32,
+}
+
+/// The player's queue, asked of the player: every track in its order.
+/// Empty when there is none or the player does not answer. It waits on the
+/// network, so it is asked beside the one who draws ([`Beside`]).
+fn player_queue() -> Vec<AskedTrack> {
+    player_get("/api/v1/getQueue")
+        .map(|body| asked_tracks(&body))
+        .unwrap_or_default()
+}
+
+/// The tracks of a `getQueue` answer, which is the list itself or an
+/// object that holds it under `queue`.
+fn asked_tracks(body: &str) -> Vec<AskedTrack> {
+    let Ok(value) = serde_json::from_str::<Value>(body) else {
+        return Vec::new();
     };
     let items = value
         .as_array()
         .or_else(|| value.get("queue").and_then(|q| q.as_array()));
     let Some(items) = items else {
-        return Default::default();
+        return Vec::new();
     };
-    let next = usize::try_from(position + 1)
-        .ok()
-        .and_then(|i| items.get(i));
-    let Some(next) = next else {
-        return Default::default();
-    };
-    let text = |key: &str| {
-        next.get(key)
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .trim()
-            .to_string()
-    };
-    let title = {
-        let t = text("title");
-        if t.is_empty() {
-            text("name")
-        } else {
-            t
-        }
-    };
-    (title, text("artist"), text("album"))
+    items
+        .iter()
+        .map(|item| {
+            let text = |key: &str| {
+                item.get(key)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string()
+            };
+            let title = text("title");
+            AskedTrack {
+                title: if title.is_empty() {
+                    text("name")
+                } else {
+                    title
+                },
+                artist: text("artist"),
+                album: text("album"),
+                duration: item
+                    .get("duration")
+                    .and_then(|d| d.as_f64())
+                    .unwrap_or(0.0)
+                    .max(0.0) as f32,
+            }
+        })
+        .collect()
 }
 
-/// The length in seconds of every track in the player's queue, in order.
-pub fn queue_lengths() -> Vec<f32> {
-    let Some(body) = player_get("/api/v1/getQueue") else {
-        return Vec::new();
-    };
-    let Ok(value) = serde_json::from_str::<Value>(&body) else {
-        return Vec::new();
-    };
-    let items = value
-        .as_array()
-        .or_else(|| value.get("queue").and_then(|q| q.as_array()));
-    items
-        .map(|items| {
-            items
-                .iter()
-                .map(|item| {
-                    item.get("duration")
-                        .and_then(|d| d.as_f64())
-                        .unwrap_or(0.0)
-                        .max(0.0) as f32
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+/// One question at a time that waits on the network, asked beside the one
+/// who draws: begun on a thread of its own, its answer taken when it has
+/// come. A player that is switched off answers nothing, and whoever asks
+/// it waits the whole time allowed; until 0.11.84 the drawing loop asked
+/// the player itself whenever the plugin's channel was gone, and a remote
+/// whose player was off drew one or two frames a second.
+#[cfg(not(target_arch = "wasm32"))]
+struct Beside<T> {
+    pending: Option<mpsc::Receiver<T>>,
 }
+
+/// In a browser nothing is asked of a player: the page hands the plugin's
+/// words over itself, and there is no thread to ask on.
+#[cfg(target_arch = "wasm32")]
+struct Beside<T> {
+    never: std::marker::PhantomData<T>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl<T: Send + 'static> Beside<T> {
+    fn new() -> Self {
+        Self {
+            never: std::marker::PhantomData,
+        }
+    }
+
+    fn begin(&mut self, _ask: impl FnOnce() -> T + Send + 'static) -> bool {
+        false
+    }
+
+    fn take(&mut self) -> Option<T> {
+        None
+    }
+
+    fn take_within(&mut self, _limit: Duration) -> Option<T> {
+        None
+    }
+
+    fn forget(&mut self) {}
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<T: Send + 'static> Beside<T> {
+    fn new() -> Self {
+        Self { pending: None }
+    }
+
+    /// Ask, unless a question is under way. False where it was not begun:
+    /// one is under way, or there is no thread to ask on.
+    fn begin(&mut self, ask: impl FnOnce() -> T + Send + 'static) -> bool {
+        if self.pending.is_some() {
+            return false;
+        }
+        let (tx, rx) = mpsc::channel();
+        let began = thread::Builder::new()
+            .name("glass-ask".to_string())
+            .spawn(move || {
+                // Nobody waits any more when the answer was let go of.
+                let _ = tx.send(ask());
+            });
+        if began.is_ok() {
+            self.pending = Some(rx);
+        }
+        began.is_ok()
+    }
+
+    /// The answer, if it has come.
+    fn take(&mut self) -> Option<T> {
+        let answer = match self.pending.as_ref()?.try_recv() {
+            Ok(answer) => Some(answer),
+            Err(mpsc::TryRecvError::Empty) => return None,
+            Err(mpsc::TryRecvError::Disconnected) => None,
+        };
+        self.pending = None;
+        answer
+    }
+
+    /// The answer, waited for up to `limit`: for the first one of a run,
+    /// so its first frame is not painted from nothing.
+    fn take_within(&mut self, limit: Duration) -> Option<T> {
+        let answer = match self.pending.as_ref()?.recv_timeout(limit) {
+            Ok(answer) => Some(answer),
+            Err(mpsc::RecvTimeoutError::Timeout) => return None,
+            Err(mpsc::RecvTimeoutError::Disconnected) => None,
+        };
+        self.pending = None;
+        answer
+    }
+
+    /// Let go of the question under way: its answer is wanted no more.
+    fn forget(&mut self) {
+        self.pending = None;
+    }
+}
+
+/// How long the first answer of a run is waited for, the player's state
+/// and then its queue: what the first state from the plugin's channel is
+/// given ([`Channel::await_state`]).
+const FIRST_ANSWER: Duration = Duration::from_millis(300);
 
 /// A file named `basename` in `dir`, matched exactly first, then ignoring
 /// case. Volumio ships `YouTube.svg`, which a case-sensitive open misses.
@@ -2258,11 +2353,29 @@ pub struct TapSource {
     reel_files: (String, String),
     /// Queue mode: the queue's track lengths, read every ten seconds.
     queue_mode: bool,
-    queue_lengths: Vec<f32>,
+    /// When the player was last to be asked for its queue for the queue's
+    /// progress: every ten seconds while the plugin has pushed none.
     queue_read_at: Option<Moment>,
     /// The queue as the plugin pushed it; none until it does, and then the
     /// player is not asked for it.
     queue_held: Option<Vec<QueueItem>>,
+    /// The queue as the player itself last said it, where the skin shows
+    /// of the queue and the plugin has pushed none.
+    queue_asked: Option<Vec<AskedTrack>>,
+    /// The player's queue is to be asked for: a state arrived, the skin
+    /// changed, or the ten seconds are over.
+    queue_due: bool,
+    /// What the player is asked itself while the plugin's channel is gone,
+    /// beside the drawing loop: what plays, and its queue.
+    state_ask: Beside<NowPlaying>,
+    queue_ask: Beside<Vec<AskedTrack>>,
+    /// Whether the player was asked what plays before: the first answer
+    /// of a run is waited for, briefly.
+    asked_before: bool,
+    /// How the player is asked: its own HTTP interface, or a test's
+    /// stand-in for a player slow to answer.
+    ask_state: fn() -> NowPlaying,
+    ask_queue: fn() -> Vec<AskedTrack>,
     /// The queue as a face lists it, made again when a queue line comes,
     /// and the playing track's place in it as last derived.
     queue_entries: std::sync::Arc<Vec<lead::QueueEntry>>,
@@ -2353,9 +2466,9 @@ impl TapSource {
 
     /// Hear the player through this channel instead: a remote display's TCP one.
     pub fn with_channel(mut self, mut channel: Channel) -> Self {
-        if channel.connected() {
-            channel.await_state(Duration::from_millis(300));
-        }
+        // The try for the player's link is under way beside this: it and
+        // the first state are given the one wait.
+        channel.await_state(FIRST_ANSWER);
         self.channel = Some(channel);
         self.channel_was_live = false;
         self
@@ -2529,9 +2642,15 @@ impl TapSource {
             reel_key: String::new(),
             reel_files: (String::new(), String::new()),
             queue_mode: false,
-            queue_lengths: Vec::new(),
             queue_read_at: None,
             queue_held: None,
+            queue_asked: None,
+            queue_due: false,
+            state_ask: Beside::new(),
+            queue_ask: Beside::new(),
+            asked_before: false,
+            ask_state: now_playing,
+            ask_queue: player_queue,
             queue_entries: Default::default(),
             queue_position_held: None,
             changer_slots: 0,
@@ -2893,38 +3012,38 @@ impl TapSource {
     }
 
     fn next_in_queue(&self, position: i64) -> (String, String, String) {
-        match self.queue_held.as_ref() {
-            Some(items) => usize::try_from(position + 1)
-                .ok()
+        let next = usize::try_from(position + 1).ok();
+        match (self.queue_held.as_ref(), self.queue_asked.as_ref()) {
+            (Some(items), _) => next
                 .and_then(|i| items.get(i))
                 .map(|item| (item.title.clone(), item.artist.clone(), item.album.clone()))
                 .unwrap_or_default(),
-            None => queue_next(position),
+            // What the player itself last said, asked beside this loop.
+            (None, Some(tracks)) => next
+                .and_then(|i| tracks.get(i))
+                .map(|track| {
+                    (
+                        track.title.clone(),
+                        track.artist.clone(),
+                        track.album.clone(),
+                    )
+                })
+                .unwrap_or_default(),
+            (None, None) => Default::default(),
         }
     }
 
     /// In queue mode, the seconds of queue before `position` and the whole
     /// queue's length, from the queue the plugin pushed, or from the
-    /// player's queue read every ten seconds while none has been pushed.
-    fn queue_progress_for(&mut self, position: i64) -> (f32, f32) {
+    /// player's queue as it last said it while none has been pushed.
+    fn queue_progress_for(&self, position: i64) -> (f32, f32) {
         if !self.queue_mode {
             return (0.0, 0.0);
         }
-        if self.queue_held.is_none()
-            && self
-                .queue_read_at
-                .is_none_or(|at| at.elapsed() >= Duration::from_secs(10))
-        {
-            self.queue_lengths = queue_lengths();
-            self.queue_read_at = Some(Moment::now());
-        }
-        let held: Vec<f32>;
-        let lengths: &[f32] = match self.queue_held.as_ref() {
-            Some(items) => {
-                held = items.iter().map(|item| item.duration).collect();
-                &held
-            }
-            None => &self.queue_lengths,
+        let lengths: Vec<f32> = match (self.queue_held.as_ref(), self.queue_asked.as_ref()) {
+            (Some(items), _) => items.iter().map(|item| item.duration).collect(),
+            (None, Some(tracks)) => tracks.iter().map(|track| track.duration).collect(),
+            (None, None) => Vec::new(),
         };
         let total: f32 = lengths.iter().sum();
         if lengths.is_empty() || total <= 0.0 {
@@ -3001,8 +3120,10 @@ impl TapSource {
         self.reel_key = String::new();
         self.reel_files = (String::new(), String::new());
         self.queue_mode = skin.rotation.queue_mode;
-        self.queue_lengths.clear();
+        // What this skin shows of the queue is asked for anew; what the
+        // player last said stands until its answer.
         self.queue_read_at = None;
+        self.queue_due = true;
         // The slideshow asks the player on a thread of its own, or the
         // host where the host brings the pictures. It is the artist's, not
         // the meter's: a change of meter carries it on.
@@ -3202,19 +3323,67 @@ impl Source for TapSource {
                 }
             }
         }
-        if arrived.is_none() && !self.channel_was_live {
-            if let Some(every) = self.metadata_every {
+        // While the plugin's channel is gone the player is asked itself,
+        // once a second, beside this loop: the answer is taken when it has
+        // come, and the first of a run is waited for briefly so the first
+        // frame is not painted from nothing. An answer still on its way
+        // once the channel is back is of before it, and let go of.
+        let mut first = false;
+        match self.metadata_every {
+            Some(every) if arrived.is_none() && !self.channel_was_live => {
+                arrived = self.state_ask.take();
                 let due = self.metadata_at.is_none_or(|at| at.elapsed() >= every);
-                if due {
-                    arrived = Some(now_playing());
+                if arrived.is_none() && due && self.state_ask.begin(self.ask_state) {
+                    first = !self.asked_before;
+                    self.asked_before = true;
+                    if first {
+                        arrived = self.state_ask.take_within(FIRST_ANSWER);
+                    }
                 }
             }
+            _ => self.state_ask.forget(),
         }
         if let Some(playing) = arrived {
             self.seek_polled = playing.seek;
             self.metadata_at = Some(Moment::now());
             self.playing_held = playing;
             self.rederive = true;
+            // The line of the next track follows what plays.
+            if self.wants_next {
+                self.queue_due = true;
+            }
+        }
+        // The player's queue, where the skin shows of it and the plugin has
+        // pushed none: asked of the player beside this loop as well, with
+        // every state for the next track's line and every ten seconds for
+        // the queue's progress, and what it last said stands meanwhile.
+        if self.metadata_every.is_some()
+            && self.queue_held.is_none()
+            && (self.wants_next || self.queue_mode)
+        {
+            if self.queue_mode
+                && self
+                    .queue_read_at
+                    .is_none_or(|at| at.elapsed() >= Duration::from_secs(10))
+            {
+                self.queue_read_at = Some(Moment::now());
+                self.queue_due = true;
+            }
+            let mut answer = self.queue_ask.take();
+            if answer.is_none() && self.queue_due && self.queue_ask.begin(self.ask_queue) {
+                self.queue_due = false;
+                if first {
+                    answer = self.queue_ask.take_within(FIRST_ANSWER);
+                }
+            }
+            if let Some(tracks) = answer {
+                self.queue_asked = Some(tracks);
+                self.rederive = true;
+            }
+        } else {
+            self.queue_ask.forget();
+            self.queue_asked = None;
+            self.queue_due = false;
         }
         // What the skin needs from the state is derived when a state arrives
         // and again when the skin changes.
@@ -4879,5 +5048,177 @@ mod queue_entries_tests {
             !std::sync::Arc::ptr_eq(&input.queue, &third.queue),
             "made again at a queue line"
         );
+    }
+}
+
+#[cfg(test)]
+mod asked_beside_tests {
+    use super::*;
+
+    /// A display with no channel that asks its player itself.
+    fn asking(state: fn() -> NowPlaying, queue: fn() -> Vec<AskedTrack>) -> TapSource {
+        let mut source = TapSource::new(8, 1.0);
+        source.channel = None;
+        source.ask_state = state;
+        source.ask_queue = queue;
+        source
+    }
+
+    fn playing(title: &str) -> NowPlaying {
+        NowPlaying {
+            title: title.to_string(),
+            status: "play".to_string(),
+            has_position: true,
+            ..NowPlaying::default()
+        }
+    }
+
+    fn no_queue() -> Vec<AskedTrack> {
+        Vec::new()
+    }
+
+    /// A player that is switched off: every ask of it waits its whole
+    /// time. Until 0.11.84 the poll asked in place, whenever the plugin's
+    /// channel was gone, and a remote whose player was off drew one or two
+    /// frames a second.
+    #[test]
+    fn a_player_slow_to_answer_never_holds_the_poll() {
+        fn slow() -> NowPlaying {
+            thread::sleep(Duration::from_millis(900));
+            playing("Late")
+        }
+        let mut source = asking(slow, no_queue);
+        // The first answer of a run is waited for, and no longer than that.
+        let started = Moment::now();
+        assert_eq!(source.poll().metadata.title, "");
+        let first = started.elapsed();
+        assert!(
+            first >= FIRST_ANSWER && first < Duration::from_millis(700),
+            "the first poll took {first:?}"
+        );
+        // From then on a poll takes what has come and waits for nothing.
+        let started = Moment::now();
+        for _ in 0..30 {
+            assert_eq!(source.poll().metadata.title, "");
+        }
+        assert!(
+            started.elapsed() < Duration::from_millis(300),
+            "thirty polls took {:?} while the player was being asked",
+            started.elapsed()
+        );
+        // The answer is taken when it has come.
+        let started = Moment::now();
+        let mut title = String::new();
+        while title.is_empty() && started.elapsed() < Duration::from_secs(5) {
+            thread::sleep(Duration::from_millis(10));
+            title = source.poll().metadata.title;
+        }
+        assert_eq!(title, "Late");
+    }
+
+    /// Where the player answers at once, the first frame has what plays
+    /// and the line of the next track, as when the poll asked in place.
+    #[test]
+    fn the_first_poll_has_the_state_and_the_next_track_of_a_player_that_answers() {
+        fn state() -> NowPlaying {
+            playing("First")
+        }
+        fn queue() -> Vec<AskedTrack> {
+            asked_tracks(
+                r#"[{"title":"First","duration":100},{"name":"Second","artist":"A","album":"B","duration":50.5}]"#,
+            )
+        }
+        let mut source = asking(state, queue);
+        source.wants_next = true;
+        source.queue_mode = true;
+        let input = source.poll();
+        assert_eq!(input.metadata.title, "First");
+        assert_eq!(
+            (
+                input.metadata.next_title.as_str(),
+                input.metadata.next_artist.as_str(),
+                input.metadata.next_album.as_str()
+            ),
+            ("Second", "A", "B"),
+            "the next track, by its name where it has no title"
+        );
+        assert_eq!(
+            (input.metadata.queue_before_s, input.metadata.queue_total_s),
+            (0.0, 150.5),
+            "the queue's progress from the same answer"
+        );
+    }
+
+    /// A state the plugin pushes while the player is being asked stands:
+    /// the answer still on its way is of before it.
+    #[test]
+    fn an_answer_on_its_way_is_let_go_of_when_a_state_is_pushed() {
+        fn slow() -> NowPlaying {
+            thread::sleep(Duration::from_millis(500));
+            playing("Asked")
+        }
+        let mut source = asking(slow, no_queue);
+        assert_eq!(source.poll().metadata.title, "", "still being asked");
+        source.push_event(
+            decode_event(br#"{"kind":"state","state":{"status":"play","title":"Pushed"}}"#)
+                .unwrap(),
+        );
+        assert_eq!(source.poll().metadata.title, "Pushed");
+        thread::sleep(Duration::from_millis(400));
+        assert_eq!(
+            source.poll().metadata.title,
+            "Pushed",
+            "the answer that came meanwhile is not taken"
+        );
+    }
+
+    /// A host that hands the plugin's words over itself asks the player
+    /// nothing, the queue included.
+    #[test]
+    fn a_host_without_a_player_asks_nothing() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static ASKED: AtomicUsize = AtomicUsize::new(0);
+        fn never() -> NowPlaying {
+            ASKED.fetch_add(1, Ordering::AcqRel);
+            NowPlaying::default()
+        }
+        fn never_queue() -> Vec<AskedTrack> {
+            ASKED.fetch_add(1, Ordering::AcqRel);
+            Vec::new()
+        }
+        let mut source = asking(never, never_queue).without_player();
+        source.wants_next = true;
+        source.queue_mode = true;
+        source.push_event(
+            decode_event(br#"{"kind":"state","state":{"status":"play","title":"T"}}"#).unwrap(),
+        );
+        for _ in 0..3 {
+            let input = source.poll();
+            assert_eq!(input.metadata.title, "T");
+            assert_eq!(input.metadata.next_title, "");
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(ASKED.load(Ordering::Acquire), 0, "the player was asked");
+    }
+
+    #[test]
+    fn the_players_own_queue_is_read_as_a_list_or_under_its_key() {
+        let bare = asked_tracks(r#"[{"title":" One ","artist":"A","album":"B","duration":61}]"#);
+        assert_eq!(
+            bare,
+            vec![AskedTrack {
+                title: "One".into(),
+                artist: "A".into(),
+                album: "B".into(),
+                duration: 61.0
+            }]
+        );
+        let keyed =
+            asked_tracks(r#"{"queue":[{"name":"Radio"},{"title":"","name":"N","duration":-3}]}"#);
+        assert_eq!(keyed.len(), 2);
+        assert_eq!(keyed[0].title, "Radio", "the name where there is no title");
+        assert_eq!((keyed[1].title.as_str(), keyed[1].duration), ("N", 0.0));
+        assert!(asked_tracks("not an answer").is_empty());
+        assert!(asked_tracks(r#"{"queue":null}"#).is_empty());
     }
 }

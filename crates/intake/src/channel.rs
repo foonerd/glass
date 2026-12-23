@@ -4,7 +4,9 @@
 //! infinity flag as the plugin last saw them, then every change as it
 //! comes, and word when the configuration changes; it sends commands for the player back,
 //! and a remote says who it is. Nothing here blocks the frame loop: the
-//! socket is non-blocking and a poll reads what has arrived.
+//! socket is non-blocking, a poll reads what has arrived, and a remote's
+//! link to its player is made by a try beside the caller, since a player
+//! that is switched off answers nothing and a try waits its whole time.
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -12,6 +14,7 @@ use std::net::{TcpStream, ToSocketAddrs};
 use std::os::unix::net::UnixStream;
 #[cfg(unix)]
 use std::path::PathBuf;
+use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
 use lead::Moment;
@@ -245,12 +248,27 @@ const LINE_MAX: usize = 1 << 20;
 /// How long a TCP connect may take.
 const TCP_CONNECT: Duration = Duration::from_secs(2);
 
+/// How a link to a player at `host:port` is made: the name resolved and
+/// each address tried, or none. It waits on the network, up to
+/// [`TCP_CONNECT`] an address and as long as the resolver takes, so it is
+/// never called by the one who draws: a try runs it on a thread of its own.
+type Dial = Arc<dyn Fn(&str) -> Option<TcpStream> + Send + Sync>;
+
+fn dial_tcp(address: &str) -> Option<TcpStream> {
+    address
+        .to_socket_addrs()
+        .ok()?
+        .find_map(|addr| TcpStream::connect_timeout(&addr, TCP_CONNECT).ok())
+}
+
 enum Target {
     #[cfg(unix)]
     Path(PathBuf),
     Tcp(String),
 }
 
+// In a browser no link is ever made: the page hands the plugin's words over.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 enum Link {
     #[cfg(unix)]
     Unix(UnixStream),
@@ -290,9 +308,17 @@ pub struct Channel {
     stream: Option<Link>,
     pending: Vec<u8>,
     queued: Vec<Event>,
+    /// When the last try for the link ended, or when the link went: the
+    /// next try comes [`RETRY`] after it.
     tried_at: Option<Moment>,
     /// Said again after every connect, so the plugin knows the remote across reconnects.
     hello: Option<RemoteHello>,
+    /// How a player's TCP link is made.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    dial: Dial,
+    /// A try for the player's TCP link under way beside the caller: its
+    /// answer when it has ended, the link or none.
+    dialling: Option<mpsc::Receiver<Option<TcpStream>>>,
 }
 
 impl Channel {
@@ -300,22 +326,31 @@ impl Channel {
     /// after two seconds tries again.
     #[cfg(unix)]
     pub fn at(path: impl Into<PathBuf>) -> Self {
-        Self::to(Target::Path(path.into()))
+        Self::to(Target::Path(path.into()), Arc::new(dial_tcp))
     }
 
     /// Elsewhere there is no local channel: one that never connects, until
     /// `with_channel` puts a player's TCP channel in its place.
     #[cfg(not(unix))]
     pub fn at(_path: impl AsRef<std::path::Path>) -> Self {
-        Self::to(Target::Tcp(String::new()))
+        Self::to(Target::Tcp(String::new()), Arc::new(dial_tcp))
     }
 
-    /// The same over TCP, `host:port`, for a remote display.
+    /// The same over TCP, `host:port`, for a remote display. The first try
+    /// for the link begins here and is taken up by a poll
+    /// ([`Channel::pump`], [`Channel::await_state`]) when it has ended.
     pub fn tcp(address: impl Into<String>) -> Self {
-        Self::to(Target::Tcp(address.into()))
+        Self::to(Target::Tcp(address.into()), Arc::new(dial_tcp))
     }
 
-    fn to(target: Target) -> Self {
+    /// The same, the link made as `dial` makes it: for a test that needs a
+    /// player slow to answer, or one that never does.
+    #[cfg(test)]
+    fn tcp_dialled(address: &str, dial: Dial) -> Self {
+        Self::to(Target::Tcp(address.to_string()), dial)
+    }
+
+    fn to(target: Target, dial: Dial) -> Self {
         let mut channel = Self {
             target,
             stream: None,
@@ -323,8 +358,10 @@ impl Channel {
             queued: Vec::new(),
             tried_at: None,
             hello: None,
+            dial,
+            dialling: None,
         };
-        channel.connect();
+        channel.reach();
         channel
     }
 
@@ -351,38 +388,96 @@ impl Channel {
         self.stream.is_some()
     }
 
-    fn connect(&mut self) -> bool {
-        self.tried_at = Some(Moment::now());
-        let link = match &self.target {
+    /// Whether a try for the player's TCP link is under way.
+    fn reaching(&self) -> bool {
+        self.dialling.is_some()
+    }
+
+    /// The link made where it is gone. The plugin's local socket is
+    /// connected in place: it is there or it is not, at once. A player's
+    /// TCP link is tried beside the caller, and a try that has ended is
+    /// taken up here: the link, or the rest before the next try. Whether
+    /// there is a link now.
+    fn reach(&mut self) -> bool {
+        let rested = self.tried_at.is_none_or(|at| at.elapsed() >= RETRY);
+        match &self.target {
             #[cfg(unix)]
-            Target::Path(path) => match UnixStream::connect(path) {
-                Ok(stream) if stream.set_nonblocking(true).is_ok() => Link::Unix(stream),
-                _ => return false,
-            },
-            Target::Tcp(address) => {
-                let Ok(addrs) = address.to_socket_addrs() else {
+            Target::Path(path) => {
+                if !rested {
                     return false;
-                };
-                let mut found = None;
-                for addr in addrs {
-                    if let Ok(stream) = TcpStream::connect_timeout(&addr, TCP_CONNECT) {
-                        found = Some(stream);
-                        break;
-                    }
                 }
-                match found {
-                    Some(stream) if stream.set_nonblocking(true).is_ok() => {
-                        let _ = stream.set_nodelay(true);
-                        Link::Tcp(stream)
+                self.tried_at = Some(Moment::now());
+                match UnixStream::connect(path) {
+                    Ok(stream) if stream.set_nonblocking(true).is_ok() => {
+                        self.take_up(Link::Unix(stream));
+                        true
                     }
-                    _ => return false,
+                    _ => false,
                 }
             }
+            Target::Tcp(_) => self.reach_player(rested),
+        }
+    }
+
+    /// A player's TCP link: the try that has ended taken up, or the next
+    /// begun on a thread of its own once the last has `rested`.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn reach_player(&mut self, rested: bool) -> bool {
+        if let Some(trying) = self.dialling.as_ref() {
+            let ended = match trying.try_recv() {
+                Ok(answer) => answer,
+                Err(mpsc::TryRecvError::Empty) => return false,
+                // The try went without an answer: as one that failed.
+                Err(mpsc::TryRecvError::Disconnected) => None,
+            };
+            self.dialling = None;
+            self.tried_at = Some(Moment::now());
+            return match ended {
+                Some(stream) if stream.set_nonblocking(true).is_ok() => {
+                    let _ = stream.set_nodelay(true);
+                    self.take_up(Link::Tcp(stream));
+                    true
+                }
+                _ => false,
+            };
+        }
+        // No address is a channel that never connects (a host with no
+        // local socket, before its player's channel is put in).
+        let address = match &self.target {
+            Target::Tcp(address) if rested && !address.is_empty() => address.clone(),
+            _ => return false,
         };
+        let dial = self.dial.clone();
+        let (tx, rx) = mpsc::channel();
+        let began = std::thread::Builder::new()
+            .name("glass-channel".to_string())
+            .spawn(move || {
+                // Nobody waits any more when the channel was dropped
+                // meanwhile: the link, if one was made, goes with it.
+                let _ = tx.send(dial(&address));
+            });
+        match began {
+            Ok(_) => self.dialling = Some(rx),
+            // No thread to try on: tried again after the rest.
+            Err(_) => self.tried_at = Some(Moment::now()),
+        }
+        false
+    }
+
+    /// In a browser there is no link to try: the page hands the plugin's
+    /// words over itself, and its module has no thread to try on.
+    #[cfg(target_arch = "wasm32")]
+    fn reach_player(&mut self, _rested: bool) -> bool {
+        false
+    }
+
+    /// A link just made is the channel's from here on, and the remote says
+    /// who it is.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    fn take_up(&mut self, link: Link) {
         self.stream = Some(link);
         self.pending.clear();
         self.say_hello();
-        true
     }
 
     fn say_hello(&mut self) {
@@ -397,15 +492,13 @@ impl Channel {
         self.tried_at = Some(Moment::now());
     }
 
-    /// The events that arrived since the last poll. While the socket is
-    /// gone, a connect is tried every two seconds.
+    /// The events that arrived since the last poll. While the link is
+    /// gone it is tried for again, two seconds after the last try ended;
+    /// this never waits for a try.
     pub fn pump(&mut self) -> Vec<Event> {
         let mut events = std::mem::take(&mut self.queued);
-        if self.stream.is_none() {
-            let due = self.tried_at.is_none_or(|at| at.elapsed() >= RETRY);
-            if !due || !self.connect() {
-                return events;
-            }
+        if self.stream.is_none() && !self.reach() {
+            return events;
         }
         let mut chunk = [0u8; 8192];
         // A dropped stream ends the loop through its condition.
@@ -437,11 +530,13 @@ impl Channel {
     }
 
     /// Waits up to `limit` for the state that follows a connect, so the
-    /// first frame is not painted from nothing. What arrives is kept for
+    /// first frame is not painted from nothing: for the try for a
+    /// player's link that is under way as well, within the same limit.
+    /// With no link and no try it does not wait. What arrives is kept for
     /// the next [`Channel::pump`].
     pub fn await_state(&mut self, limit: Duration) {
         let started = Moment::now();
-        while self.connected() && started.elapsed() < limit {
+        while (self.connected() || self.reaching()) && started.elapsed() < limit {
             let events = self.pump();
             let got_state = events.iter().any(|e| matches!(e, Event::State(_)));
             self.queued.extend(events);
@@ -1073,9 +1168,10 @@ mod tests {
             face: String::new(),
             frames_port: 5585,
         });
-        assert!(channel.connected());
         assert_eq!(channel.name(), address.to_string());
+        // The link is made beside the caller and taken up by a poll.
         let events = pump_until(&mut channel, 2);
+        assert!(channel.connected());
         assert_eq!(
             events[1],
             Event::Config {
@@ -1207,6 +1303,121 @@ mod tests {
         assert!(!channel.connected());
         assert!(channel.pump().is_empty());
         assert!(!channel.send(&Command::new("toggle")));
+    }
+
+    /// A player that is switched off answers nothing, and a try for its
+    /// link waits its whole time. Until 0.11.84 the try was made by the
+    /// poll itself, on the loop that draws: a remote whose player was off
+    /// drew one or two frames a second.
+    #[test]
+    fn a_player_that_answers_nothing_never_holds_the_one_who_draws() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let tries = Arc::new(AtomicUsize::new(0));
+        let counted = tries.clone();
+        let dial: Dial = Arc::new(move |_| {
+            counted.fetch_add(1, Ordering::AcqRel);
+            thread::sleep(Duration::from_millis(1500));
+            None
+        });
+        let started = Moment::now();
+        let mut channel = Channel::tcp_dialled("a-player:5581", dial);
+        for _ in 0..40 {
+            assert!(channel.pump().is_empty());
+            assert!(!channel.connected());
+            thread::sleep(Duration::from_millis(5));
+        }
+        channel.await_state(Duration::from_millis(100));
+        assert!(
+            started.elapsed() < Duration::from_millis(1000),
+            "forty polls and a short wait took {:?} while one try takes 1500 ms",
+            started.elapsed()
+        );
+        assert_eq!(tries.load(Ordering::Acquire), 1, "one try at a time");
+    }
+
+    #[test]
+    fn a_try_that_failed_rests_before_the_next() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let tries = Arc::new(AtomicUsize::new(0));
+        let counted = tries.clone();
+        let dial: Dial = Arc::new(move |_| {
+            counted.fetch_add(1, Ordering::AcqRel);
+            None
+        });
+        let mut channel = Channel::tcp_dialled("a-player:5581", dial);
+        let started = Moment::now();
+        while started.elapsed() < Duration::from_millis(400) {
+            assert!(channel.pump().is_empty());
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            tries.load(Ordering::Acquire),
+            1,
+            "the next try comes two seconds after this one ended"
+        );
+        assert!(!channel.reaching(), "the try that ended was taken up");
+    }
+
+    #[test]
+    fn no_address_is_never_tried() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let tries = Arc::new(AtomicUsize::new(0));
+        let counted = tries.clone();
+        let dial: Dial = Arc::new(move |_| {
+            counted.fetch_add(1, Ordering::AcqRel);
+            None
+        });
+        let mut channel = Channel::tcp_dialled("", dial);
+        assert!(channel.pump().is_empty());
+        assert!(!channel.reaching());
+        assert_eq!(tries.load(Ordering::Acquire), 0);
+    }
+
+    /// The wait for the first state covers the try for the link, within
+    /// the one limit: a remote's first frame is not painted from nothing
+    /// where its player answers, and waits no longer where it does not.
+    #[test]
+    fn the_first_state_is_waited_for_through_the_try_and_no_longer_than_the_limit() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            conn.write_all(
+                b"{\"kind\":\"state\",\"state\":{\"status\":\"play\",\"title\":\"T\"}}\n",
+            )
+            .unwrap();
+            thread::sleep(Duration::from_millis(300));
+        });
+        let slow: Dial = Arc::new(|address| {
+            thread::sleep(Duration::from_millis(100));
+            dial_tcp(address)
+        });
+        let mut channel = Channel::tcp_dialled(&address.to_string(), slow);
+        assert!(!channel.connected(), "the try is under way");
+        channel.await_state(Duration::from_secs(5));
+        assert!(channel.connected());
+        assert!(
+            channel
+                .pump()
+                .iter()
+                .any(|event| matches!(event, Event::State(_))),
+            "the state that came during the wait is kept for the poll"
+        );
+        server.join().unwrap();
+
+        let never: Dial = Arc::new(|_| {
+            thread::sleep(Duration::from_millis(1500));
+            None
+        });
+        let mut channel = Channel::tcp_dialled("a-player:5581", never);
+        let started = Moment::now();
+        channel.await_state(Duration::from_millis(200));
+        let waited = started.elapsed();
+        assert!(
+            waited >= Duration::from_millis(200) && waited < Duration::from_millis(1000),
+            "waited {waited:?} for a limit of 200 ms"
+        );
+        assert!(!channel.connected());
     }
 }
 
