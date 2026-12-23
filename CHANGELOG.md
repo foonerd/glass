@@ -2,6 +2,21 @@
 
 All notable changes to Glass are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.92] - 2026-12-23
+
+### Added
+
+- **A remote started while the player is off shows the forecast the player last gave.** A remote now keeps the player's last reading of the weather beside what else it keeps of its player. Started while the player is off, it shows that forecast with the kept look for as long as the reading holds. A reading carries its own end, three hours after the player read it; at that moment the forecast leaves the screen, and none is shown until the player answers. A remote started later than that shows none from the start. The remote goes by its own clock, as it does for the forecast of a player that went away while the remote ran. Where the player says that it has no forecast (it is switched off in Glass, or no place is set), the reading kept before is taken away. The remote asks no weather service itself: the forecast stays the player's. It needs glass-evo 0.11.92 on the remote and Glass 0.11.83 or later on the player; the readings of an older player name no end and are not kept.
+- **The remote's settings page says it.** While the player is away the Status panel has a Forecast row: "the player's last reading, held until" with the time; "the player's last reading ended" with the date and the time, and that none is shown until the player answers; or "none: no reading of the player is held". With the player there the row is not shown.
+
+### Changed
+
+- **For a display or an overlay of your own.** A remote's `GET /api/state` says `forecast` in its status, whether the display holds a reading of the player's forecast (`held`, `over` once its end has passed by the display's clock, `none`), and `forecast_until`, the second that reading ends or ended, in seconds since 1970, 0 where none is held or the reading names no end. The kept reading is the file `.forecast.json` in the player's folder of the remote's cache home, beside `.player.json`. The Remotes page of the wiki has them.
+
+### Diagnostics
+
+The Troubleshooting page says under the remote displays when a remote started while its player is off shows a forecast and when none (the row is written anew), and has a new row for a forecast that is out of date on a remote whose clock is behind. Find a problem and the status sheet have no new line: both run on the player, which is the one that is away. The remote says it itself: on its settings page (the Forecast row) and in its log ("the player's last reading was kept and holds for" with the minutes left; "the last reading is over"; "no reading of the player is kept"; and "the player's reading is not kept" with the reason where the remote cannot write its cache home).
+
 ## [0.11.91] - 2026-12-23
 
 ### Fixed
