@@ -9,14 +9,38 @@
 // Events, as the page sees them:
 //   event: hop      data: <the frames datagram, base64>
 //   event: plugin   data: <a line of the plugin's, the JSON object with its kind>
+//   event: feed     data: {"frames":bool} whether frames flow; as a page
+//                         opens, also "alive": the period below
+//   event: alive    data: {} a word every ALIVE_MS while a page is connected
 // A page that connects gets the plugin's last config, the state as it
 // stands now (the position moved on while the player plays), showing,
 // infinity and queue first, so its first frame is not painted from nothing.
+//
+// The link checks that its other end is still there, each end its own way,
+// since a stream only one end writes on cannot leave it to the system (a
+// word on its way holds the system's own asks back). A player whose power
+// went says no goodbye: the page is told how often a word comes at least,
+// counts the silence and asks anew. A page whose machine went, or that
+// sleeps, takes nothing: what waits for each page is looked at with every
+// word, and a page is let go when more than PENDING_MAX has waited for it,
+// and no less than a period before, for BEHIND_PERIODS running.
 
 const http = require('http');
 
 const RETRY_MIN_MS = 1000;
 const RETRY_MAX_MS = 15000;
+// A word at least this often to every page, said to the page as it opens.
+const ALIVE_MS = 5000;
+// What may wait for a page, written and not taken: some seven hundred
+// frames of the largest kind, seconds of them. More than this is not by
+// itself a page that went: a long queue is more in one line, and a page
+// that is there takes it in a moment. So the bound is held over time: a
+// page is let go when more than this waits for it at a look and no less
+// than at the look before, this many periods running. A page that catches
+// up, however slowly, is left alone; one that takes nothing, or falls ever
+// further behind, would have all of it kept in memory without end.
+const PENDING_MAX = 1 << 20;
+const BEHIND_PERIODS = 2;
 
 class FaceFeed {
   constructor(opts) {
@@ -25,6 +49,13 @@ class FaceFeed {
     // What the plugin holds now, for a page that connects before any push:
     // `{ state, infinity, showing, queue }` as the channel keeps them.
     this.current = typeof opts.current === 'function' ? opts.current : function () { return {}; };
+    // For tests: the period of the word and the bound on what a page leaves untaken.
+    this.aliveMs = opts.aliveMs > 0 ? opts.aliveMs : ALIVE_MS;
+    this.pendingMax = opts.pendingMax > 0 ? opts.pendingMax : PENDING_MAX;
+    this.alive = null;
+    // Per page: what waited for it at the last look, and for how many
+    // periods running it has been over the bound without getting less.
+    this.waits = new Map();
     this.clients = new Set();
     this.upstream = null;
     this.upstreamLive = false;
@@ -66,12 +97,23 @@ class FaceFeed {
     ['config', 'state', 'showing', 'infinity', 'queue', 'persist', 'views', 'weather', 'favourite', 'power', 'movie', 'picture'].forEach(function (kind) {
       if (opening[kind]) self.write(res, 'plugin', opening[kind]);
     });
-    self.write(res, 'feed', JSON.stringify({ frames: self.upstreamLive }));
-    req.on('close', function () {
-      self.clients.delete(res);
-      if (!self.clients.size) self.disconnect();
-    });
+    self.write(res, 'feed', JSON.stringify({ frames: self.upstreamLive, alive: self.aliveMs }));
+    req.on('close', function () { self.gone(res); });
+    if (self.clients.size && !self.alive) {
+      self.alive = setInterval(function () { self.look(); }, self.aliveMs);
+      if (self.alive.unref) self.alive.unref();
+    }
     self.connect();
+  }
+
+  // A page left, or was let go: with the last one the word stops and the
+  // upstream closes.
+  gone(res) {
+    this.waits.delete(res);
+    if (!this.clients.delete(res)) return;
+    if (this.clients.size) return;
+    if (this.alive) { clearInterval(this.alive); this.alive = null; }
+    this.disconnect();
   }
 
   // A line of the plugin's, the object a display would get over the
@@ -85,6 +127,27 @@ class FaceFeed {
 
   write(res, event, data) {
     try { res.write('event: ' + event + '\ndata: ' + data + '\n\n'); } catch (e) { /* the page is going */ }
+  }
+
+  // Once a period: a look at what waits for each page, then the word to
+  // those that stay. A page that is let go and is there after all asks
+  // again by itself, and starts from the last words.
+  look() {
+    for (const res of Array.from(this.clients)) {
+      const waits = res.writableLength || 0;
+      const was = this.waits.get(res);
+      // A period counts when the page was over the bound at both its ends
+      // and had no less waiting at the end than at the start.
+      const behind = waits > this.pendingMax && was && was.bytes > this.pendingMax && waits >= was.bytes ? was.periods + 1 : 0;
+      if (behind >= BEHIND_PERIODS) {
+        this.logger.info('glass: face: a page left ' + waits + ' bytes waiting and took none of it in time, let go');
+        try { res.destroy(); } catch (e) { /* gone already */ }
+        this.gone(res);
+        continue;
+      }
+      this.waits.set(res, { bytes: waits, periods: behind });
+      this.write(res, 'alive', '{}');
+    }
   }
 
   broadcast(event, data) {
@@ -161,6 +224,8 @@ class FaceFeed {
   stop() {
     for (const res of this.clients) { try { res.end(); } catch (e) { /* going */ } }
     this.clients.clear();
+    this.waits.clear();
+    if (this.alive) { clearInterval(this.alive); this.alive = null; }
     this.disconnect();
   }
 

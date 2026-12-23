@@ -603,11 +603,28 @@
   }
 
   // ---- the manager's stream: frames and the plugin's lines -----------------
+  // The page checks that its player is still there. A player whose power
+  // went says no goodbye, and the browser's own check of the link takes
+  // minutes: the page showed the last track as live and followed the
+  // player's return only at the browser's next check. The feed says a word
+  // at least every `alive` milliseconds and tells the page so as the stream
+  // opens; a stream silent for three such periods is given up and asked for
+  // anew. So is a try that hangs: a machine that is off answers no try, and
+  // the browser would wait on it past the player's return.
+  var STREAM_SILENT_PERIODS = 3;
+  var STREAM_TRY_MS = 10000;
   function connect() {
     if (face.stream) return;
     var stream = new EventSource('/api/face/events');
     face.stream = stream;
+    face.streamAt = Date.now();
+    face.heardAt = 0;
+    var heard = function () { if (face.stream === stream) face.heardAt = Date.now(); };
+    stream.onopen = heard;
+    stream.addEventListener('alive', heard);
+    if (!face.streamWatch) face.streamWatch = setInterval(watchStream, 1000);
     stream.addEventListener('hop', function (e) {
+      heard();
       if (!face.ex || !face.ready) return;
       var text = atob(e.data);
       var bytes = new Uint8Array(text.length);
@@ -615,6 +632,7 @@
       try { guarded(function () { withBytes(bytes, function (ptr, len) { face.ex.hop(ptr, len); }); }); } catch (err) { say(face.t('MANAGER_FACE_FAILED') + ' ' + err.message, true); }
     });
     stream.addEventListener('plugin', function (e) {
+      heard();
       var line = e.data;
       var message = null;
       try { message = JSON.parse(line); } catch (err) { return; }
@@ -645,15 +663,38 @@
       }
     });
     stream.addEventListener('feed', function (e) {
-      try { face.frames = !!JSON.parse(e.data).frames; } catch (err) { /* not for us */ }
+      heard();
+      try {
+        var feed = JSON.parse(e.data);
+        face.frames = !!feed.frames;
+        if (typeof feed.alive === 'number' && feed.alive > 0) face.aliveEvery = feed.alive;
+      } catch (err) { /* not for us */ }
       if (face.ready) showing();
     });
     stream.onerror = function () {
+      // The browser tries again by itself from here: that try is timed anew.
+      if (face.stream === stream) { face.heardAt = 0; face.streamAt = Date.now(); }
       if (face.ready) say(face.t('MANAGER_FACE_WAITING'));
     };
   }
 
+  // Once a second while the stream is wanted: silent too long, or a try
+  // that hangs, and the stream is let go and asked for anew.
+  function watchStream() {
+    var stream = face.stream;
+    if (!stream) return;
+    var now = Date.now();
+    var silent = face.heardAt && face.aliveEvery && now - face.heardAt > STREAM_SILENT_PERIODS * face.aliveEvery;
+    var hangs = !face.heardAt && now - face.streamAt > STREAM_TRY_MS;
+    if (!silent && !hangs) return;
+    stream.close();
+    face.stream = null;
+    if (face.ready) say(face.t('MANAGER_FACE_WAITING'));
+    connect();
+  }
+
   function disconnect() {
+    if (face.streamWatch) { clearInterval(face.streamWatch); face.streamWatch = null; }
     if (face.stream) { face.stream.close(); face.stream = null; }
   }
 
