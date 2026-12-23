@@ -117,6 +117,15 @@ pub struct Status {
     /// answer: when the sync that left it here ended, in seconds since
     /// 1970. 0 in every other session.
     pub kept_at: u64,
+    /// The forecast this display holds, by its own clock, said once a
+    /// second by a session: `none` where no reading is held, `held` while
+    /// the reading holds, `over` once its end has passed. Empty before a
+    /// session said it. The reading is the player's last, heard in this
+    /// session or kept from an earlier one.
+    pub forecast: String,
+    /// The second that reading ends or ended, in seconds since 1970; 0
+    /// where none is held and where the reading names no end.
+    pub forecast_until: i64,
 }
 
 /// Who reads the themes folder of this machine, which says whether the

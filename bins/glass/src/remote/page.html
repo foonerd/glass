@@ -653,6 +653,14 @@
       setTimeout(again, 800);
     }).catch(function (e) { toast(e.message, 'error'); $('btn-connection-check').disabled = false; });
   };
+  // The forecast while the player is away: its last reading, heard in this
+  // session or kept from an earlier one, holds by this remote's clock.
+  function forecastWords(st) {
+    var end = st.forecast_until ? new Date(st.forecast_until * 1000) : null;
+    if (st.forecast === 'held') return end ? 'the player\'s last reading, held until ' + end.toLocaleTimeString() : 'the player\'s last reading, which names no end: held until the player says otherwise';
+    if (st.forecast === 'over') return 'the player\'s last reading ended ' + (end ? end.toLocaleString() : 'before') + ': none is shown until the player answers';
+    return 'none: no reading of the player is held';
+  }
   function statusRows(st) {
     return [
       ['Showing', st.phase || ''],
@@ -664,7 +672,7 @@
       ['Spectrum bars', st.bars || 'none measured yet'],
       ['Screen', st.screen && st.screen[0] ? st.screen[0] + 'x' + st.screen[1] : ''],
       ['On the screen', onScreenWords(st)]].concat(st.window ? [['Window', st.window]] : []).concat([
-      ['Synced', st.kept_at ? 'kept from ' + new Date(st.kept_at * 1000).toLocaleString() + ': the player does not answer, and is asked again every few seconds' : (st.synced || '')]]).concat(state.face ? [['Glass interface', interfaceWords(st)], ['Controls', st.controls || (st.face_shown ? 'not drawn yet' : 'none: the Glass interface is not shown')], ['Theme from the gallery', state.config && state.config.theme_labels ? 'its ways offered: Player, Own, Folder' : 'its ways not offered'], ['The player\'s page', st.player_page || 'not offered']] : []).concat([
+      ['Synced', st.kept_at ? 'kept from ' + new Date(st.kept_at * 1000).toLocaleString() + ': the player does not answer, and is asked again every few seconds' : (st.synced || '')]]).concat((st.away_since || st.kept_at) && st.forecast ? [['Forecast', forecastWords(st)]] : []).concat(state.face ? [['Glass interface', interfaceWords(st)], ['Controls', st.controls || (st.face_shown ? 'not drawn yet' : 'none: the Glass interface is not shown')], ['Theme from the gallery', state.config && state.config.theme_labels ? 'its ways offered: Player, Own, Folder' : 'its ways not offered'], ['The player\'s page', st.player_page || 'not offered']] : []).concat([
       ['Play here', st.play_here ? st.play_here.state + (st.play_here.shape ? ' · ' + st.play_here.shape : '') + (st.play_here.output ? ' · ' + st.play_here.output : '') + (st.play_here.on ? ' · volume ' + st.play_here.gain : '') : ''],
       ['Language of the dates', st.language ? st.language + (state.config && state.config.language ? ' · this remote\'s own' : ' · the player\'s') : ''],
       ['The movie', st.movie || (String((state.prerequisites || {}).os || '').toLowerCase() === 'android' ? 'none: the Android app does not show the picture of a video file' : 'none')],

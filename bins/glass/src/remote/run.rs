@@ -129,6 +129,58 @@ impl Kept {
     }
 }
 
+/// The file the player's last forecast is kept in, beside its last word.
+const KEPT_FORECAST: &str = ".forecast.json";
+
+/// The reading worth keeping of the player's word on the forecast: one
+/// that says its end. A reading with no end (a player before Glass
+/// 0.11.83) would be shown at a later start for as long as that session
+/// runs, whatever its age, so it is not kept; nor is the word that there
+/// is none.
+fn forecast_to_keep(word: Option<&lead::Weather>) -> Option<&lead::Weather> {
+    word.filter(|reading| reading.until != 0)
+}
+
+/// The player's last forecast kept in `home`, for a start while the player
+/// cannot be reached. None where there is none, where it cannot be read as
+/// one, and where it says no end.
+fn load_forecast(home: &Path) -> Option<lead::Weather> {
+    let bytes = std::fs::read(home.join(KEPT_FORECAST)).ok()?;
+    let reading: lead::Weather = serde_json::from_slice(&bytes).ok()?;
+    forecast_to_keep(Some(&reading)).cloned()
+}
+
+/// The player's word on the forecast kept in `home`: a reading whole or not
+/// at all, written beside and moved in; no reading (the player said there
+/// is none, or one that says no end) takes away the one kept before.
+fn keep_forecast(home: &Path, reading: Option<&lead::Weather>) -> Result<(), String> {
+    let path = home.join(KEPT_FORECAST);
+    let Some(reading) = reading else {
+        return match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                Err(format!("{}: {e}", path.display()))
+            }
+            _ => Ok(()),
+        };
+    };
+    let part = home.join(format!("{KEPT_FORECAST}.part"));
+    let text = serde_json::to_string(reading).map_err(|e| e.to_string())?;
+    std::fs::write(&part, text).map_err(|e| format!("{}: {e}", part.display()))?;
+    std::fs::rename(&part, &path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// What the remote's page is told of the forecast this display holds, by
+/// this display's clock at `now_s`: `none` where no reading is held,
+/// `held` with the second it ends (0 where it names none) while it holds,
+/// `over` with the second it ended.
+fn forecast_said(held: Option<&lead::Weather>, now_s: i64) -> (&'static str, i64) {
+    match held {
+        None => ("none", 0),
+        Some(reading) if reading.holds_at(now_s) => ("held", reading.until),
+        Some(reading) => ("over", reading.until),
+    }
+}
+
 /// Where what a sync brings from the player at `address` is kept, under the
 /// remote's cache: a folder per player, named by its address as set.
 fn home_of(cache: &Path, address: &str) -> std::path::PathBuf {
@@ -202,6 +254,9 @@ struct AwayRun {
     answered: Arc<AtomicBool>,
     /// The player's language as kept, for the dates.
     language: String,
+    /// The player's last forecast as kept, where one was: shown while it
+    /// holds by this remote's clock.
+    forecast: Option<lead::Weather>,
 }
 
 impl Drop for AwayRun {
@@ -353,6 +408,10 @@ pub struct RemoteSession {
     /// language comes over the channel after the start, and is kept then.
     /// None in a session begun from what was kept.
     kept: Option<(std::path::PathBuf, Kept)>,
+    /// The player's word on the forecast as this session last kept it
+    /// beside that word: a reading, or none. Nothing until the player has
+    /// said its word, so what an earlier session kept stands till then.
+    forecast_kept: Option<Option<lead::Weather>>,
 }
 
 struct ProbeRun {
@@ -446,7 +505,32 @@ impl RemoteSession {
                 self.name,
                 self.beacon.name
             );
-            return Ok(TapSource::away().with_language(language).with_skin(skin));
+            let source = TapSource::away().with_language(language).with_skin(skin);
+            // The player's last forecast, kept: a face has it while it
+            // holds by this remote's clock. The source lets go of it at
+            // its end and says so, at once where it is over already.
+            let now = super::now_secs() as i64;
+            return Ok(match &away.forecast {
+                Some(reading) => {
+                    if reading.holds_at(now) {
+                        logline::say!(
+                            Info,
+                            "forecast",
+                            "the player's last reading was kept and holds for {} more minutes: it is shown until then",
+                            (reading.until - now).max(0) / 60
+                        );
+                    }
+                    source.with_weather(reading.clone())
+                }
+                None => {
+                    logline::say!(
+                        Info,
+                        "forecast",
+                        "no reading of the player is kept: no forecast is shown until the player answers"
+                    );
+                    source
+                }
+            });
         }
         let frames =
             frames_address(&self.beacon).map_err(|e| format!("{}: {e}", self.beacon.address()))?;
@@ -777,8 +861,43 @@ impl RemoteSession {
                 }
             }
         }
+        // The player's word on the forecast is kept the same way, at each
+        // change: its reading where it says its end, for a start while the
+        // player cannot be reached; and where it says there is none, or a
+        // reading that names no end, the one kept before is taken away.
+        // Nothing is touched until the player has said its word, nor in a
+        // session begun from what was kept.
+        if let (Some((home, _)), Some(word)) = (self.kept.as_ref(), source.weather_word()) {
+            let word = forecast_to_keep(word);
+            if self.forecast_kept.as_ref().map(Option::as_ref) != Some(word) {
+                match keep_forecast(home, word) {
+                    Ok(()) => logline::say!(
+                        Verbose,
+                        "forecast",
+                        "{}",
+                        match word {
+                            Some(reading) => format!(
+                                "the player's reading is kept for a start while it cannot be reached (it holds until {}, in seconds since 1970)",
+                                reading.until
+                            ),
+                            None => "the player says no reading with an end: none is kept".to_string(),
+                        }
+                    ),
+                    Err(why) => {
+                        logline::say!(Warn, "forecast", "the player's reading is not kept: {why}")
+                    }
+                }
+                // Tried once for each word, kept or not: a folder that
+                // cannot be written is said once, not every second.
+                self.forecast_kept = Some(word.cloned());
+            }
+        }
+        let (forecast, forecast_until) =
+            forecast_said(source.weather_held(), super::now_secs() as i64);
         let from_kept = self.away_run.is_some();
         self.app.set_status(|s| {
+            s.forecast = forecast.to_string();
+            s.forecast_until = forecast_until;
             s.language = language;
             s.phase = if from_kept {
                 "the player is away: showing what was kept".into()
@@ -1917,6 +2036,8 @@ pub fn remote_main(
             // An absence is a session's own word: none stands over a start.
             s.away_since = 0;
             s.kept_at = 0;
+            s.forecast = String::new();
+            s.forecast_until = 0;
         });
         // What was kept of this player, looked at before it is asked: a
         // start that can begin from it gives the player less time to
@@ -2338,11 +2459,13 @@ pub fn remote_main(
                     stop,
                     answered,
                     language: word.language.clone(),
+                    forecast: load_forecast(&home),
                 }
             }),
             link: LinkWatch::default(),
             away_said: false,
             kept: kept_word,
+            forecast_kept: None,
         };
         // The page's words on an absence are a session's own: the ones of
         // the session before are let go.
@@ -2440,7 +2563,8 @@ mod player_page_tests {
 #[cfg(test)]
 mod away_tests {
     use super::{
-        home_of, kept_start, watch_for_player, FaceShown, Kept, LinkWatch, AWAY_AFTER, KEPT_WORD,
+        forecast_said, forecast_to_keep, home_of, keep_forecast, kept_start, load_forecast,
+        watch_for_player, FaceShown, Kept, LinkWatch, AWAY_AFTER, KEPT_FORECAST, KEPT_WORD,
     };
     use intake::remote::Beacon;
     use std::path::Path;
@@ -2512,6 +2636,115 @@ mod away_tests {
         later.save(&home).unwrap();
         assert_eq!(Kept::load(&home), Some(later));
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// A reading as the player says it, ending at `until`.
+    fn reading(until: i64) -> lead::Weather {
+        lead::Weather {
+            place: "Krakow".into(),
+            unit: "C".into(),
+            now: Some(13.6),
+            code: 3,
+            day: true,
+            today: 61,
+            low: 8.9,
+            high: 17.2,
+            rain: Some(64),
+            at: until - 3 * 3600,
+            until,
+            hours: vec![lead::Hour {
+                hour: 14,
+                ..Default::default()
+            }],
+            days: vec![lead::Day::default(); 7],
+        }
+    }
+
+    /// The player's last forecast is kept whole beside its word and read
+    /// back as it was said, the hours and the week with it; a later
+    /// reading stands in its place; the player's word that there is none
+    /// takes the kept one away, and taking away where none is kept is no
+    /// fault.
+    #[test]
+    fn the_players_forecast_is_kept_whole_read_back_and_taken_away_at_its_word() {
+        let home = scratch("forecast");
+        assert_eq!(load_forecast(&home), None, "a player never shown left none");
+        keep_forecast(&home, None).expect("nothing to take away is no fault");
+        let first = reading(1_797_010_800);
+        keep_forecast(&home, Some(&first)).unwrap();
+        assert_eq!(load_forecast(&home), Some(first.clone()));
+        assert!(
+            !home.join(format!("{KEPT_FORECAST}.part")).exists(),
+            "moved in whole, nothing left beside"
+        );
+        let later = lead::Weather {
+            high: 21.0,
+            ..reading(1_797_021_600)
+        };
+        keep_forecast(&home, Some(&later)).unwrap();
+        assert_eq!(load_forecast(&home), Some(later));
+        keep_forecast(&home, None).unwrap();
+        assert_eq!(load_forecast(&home), None, "the player said there is none");
+        assert!(!home.join(KEPT_FORECAST).exists());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Only a reading that says its end is kept or started from: one with
+    /// no end (a player before 0.11.83) would be shown at a later start
+    /// whatever its age. And a file cut short, or not a reading, is none.
+    #[test]
+    fn a_forecast_with_no_end_or_cut_short_is_none_to_start_from() {
+        let endless = reading(0);
+        assert_eq!(forecast_to_keep(Some(&endless)), None);
+        assert_eq!(forecast_to_keep(None), None);
+        let ending = reading(1_797_010_800);
+        assert_eq!(forecast_to_keep(Some(&ending)), Some(&ending));
+        let home = scratch("forecast-cut");
+        // One with no end that reached the file all the same is not read.
+        std::fs::write(
+            home.join(KEPT_FORECAST),
+            serde_json::to_string(&endless).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(load_forecast(&home), None, "no end said");
+        let whole = serde_json::to_string(&ending).unwrap();
+        for at in [0, 1, whole.len() / 3, whole.len() / 2, whole.len() - 1] {
+            std::fs::write(home.join(KEPT_FORECAST), &whole[..at]).unwrap();
+            assert_eq!(load_forecast(&home), None, "cut at {at}");
+        }
+        for text in ["[]", "{}", "not json", r#"{"until":1797010800}"#] {
+            std::fs::write(home.join(KEPT_FORECAST), text).unwrap();
+            assert_eq!(load_forecast(&home), None, "{text}");
+        }
+        std::fs::write(home.join(KEPT_FORECAST), &whole).unwrap();
+        assert_eq!(load_forecast(&home), Some(ending));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// What the page is told of the forecast a display holds, by the
+    /// display's own clock: none, held with its end, or over with it.
+    #[test]
+    fn the_page_is_told_whether_the_reading_held_still_holds() {
+        let held = reading(1_797_010_800);
+        assert_eq!(forecast_said(None, 1_797_000_000), ("none", 0));
+        assert_eq!(
+            forecast_said(Some(&held), 1_797_000_000),
+            ("held", 1_797_010_800)
+        );
+        assert_eq!(
+            forecast_said(Some(&held), 1_797_010_800),
+            ("held", 1_797_010_800),
+            "its last second"
+        );
+        assert_eq!(
+            forecast_said(Some(&held), 1_797_010_801),
+            ("over", 1_797_010_800)
+        );
+        assert_eq!(
+            forecast_said(Some(&reading(0)), i64::MAX),
+            ("held", 0),
+            "a reading in this session that names no end"
+        );
     }
 
     #[test]

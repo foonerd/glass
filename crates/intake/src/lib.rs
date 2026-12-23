@@ -2269,6 +2269,10 @@ pub struct TapSource {
     /// Where the player wants a picture of the screen written, until taken.
     grab_asked: Option<String>,
     weather_held: Option<lead::Weather>,
+    /// Whether the player has said its word on the forecast in this
+    /// session, a reading or that there is none: a reading a host began
+    /// the session with ([`TapSource::with_weather`]) is not that word.
+    weather_heard: bool,
     /// Whether the log has said that the reading held is over.
     weather_over_said: bool,
     /// The player's word on the movie, as its last line said.
@@ -2463,6 +2467,33 @@ impl TapSource {
         &self.language
     }
 
+    /// A reading the host kept of its player from an earlier session, for
+    /// a session begun while the player cannot be reached: handed to a
+    /// face while it holds by this display's clock, as one the player
+    /// said, and let go of at its end the same way. It is not the
+    /// player's word of this session ([`TapSource::weather_word`]), and
+    /// the player's first word on the forecast stands in its place.
+    pub fn with_weather(mut self, reading: lead::Weather) -> Self {
+        self.weather_held = Some(reading);
+        self.weather_over_said = false;
+        self
+    }
+
+    /// The reading held, the player's of this session or one the host
+    /// began the session with, whether or not it still holds; none where
+    /// none is held.
+    pub fn weather_held(&self) -> Option<&lead::Weather> {
+        self.weather_held.as_ref()
+    }
+
+    /// The player's word on the forecast in this session, for a host that
+    /// keeps it for a start while the player cannot be reached: nothing
+    /// until the player has said one, then its last, a reading or that
+    /// there is none.
+    pub fn weather_word(&self) -> Option<Option<&lead::Weather>> {
+        self.weather_heard.then_some(self.weather_held.as_ref())
+    }
+
     pub fn with_hops(mut self, hops: Box<dyn Hops>) -> Self {
         self.hops = hops;
         self
@@ -2593,6 +2624,7 @@ impl TapSource {
             screen_asked: None,
             grab_asked: None,
             weather_held: None,
+            weather_heard: false,
             weather_over_said: false,
             movie_held: None,
             picture_held: None,
@@ -3294,6 +3326,7 @@ impl Source for TapSource {
                 Event::Show { meter } => self.show_asked = Some(meter),
                 Event::Weather(weather) => {
                     self.weather_held = weather;
+                    self.weather_heard = true;
                     self.weather_over_said = false;
                 }
                 Event::Movie(movie) => self.movie_held = Some(movie),
@@ -5056,6 +5089,93 @@ mod forecast_tests {
         source.push_event(forecast(None));
         let old = source.poll().weather.expect("shown as ever");
         assert_eq!(old.until, 0);
+    }
+
+    fn reading(until: i64) -> lead::Weather {
+        let Event::Weather(Some(reading)) = forecast(Some(until)) else {
+            panic!("a forecast line");
+        };
+        reading
+    }
+
+    /// A session begun while the player cannot be reached is handed the
+    /// reading its host kept of the player: a face has it while it holds
+    /// by this display's clock and not beyond, as with one the player
+    /// said, and with the player away all the while.
+    #[test]
+    fn a_reading_kept_of_the_player_is_handed_to_a_face_while_it_holds() {
+        let now = wall_s();
+        let mut source = TapSource::away().with_weather(reading(now + 3600));
+        let input = source.poll();
+        assert!(input.away, "no player behind this session");
+        let shown = input
+            .weather
+            .expect("the kept reading holds for an hour yet");
+        assert_eq!((shown.place.as_str(), shown.until), ("Krakow", now + 3600));
+        assert_eq!(
+            source.weather_held().map(|held| held.until),
+            Some(now + 3600)
+        );
+        // One whose end has passed is held and not handed on.
+        let mut source = TapSource::away().with_weather(reading(now - 1));
+        assert!(source.poll().weather.is_none(), "over a second ago");
+        assert!(source.poll().weather.is_none(), "and it stays away");
+        assert_eq!(source.weather_held().map(|held| held.until), Some(now - 1));
+        // None kept: none held, none shown.
+        let mut source = TapSource::away();
+        assert!(source.poll().weather.is_none());
+        assert!(source.weather_held().is_none());
+    }
+
+    /// What a host keeps for a later start is the player's own word of
+    /// this session: nothing until the player has said one, then its
+    /// last, a reading or that there is none. A reading the session began
+    /// with is not that word, and the player's first word stands in its
+    /// place.
+    #[test]
+    fn the_players_word_on_the_forecast_is_told_apart_from_a_reading_kept() {
+        let now = wall_s();
+        let mut source = TapSource::new(8, 1.0).without_player();
+        assert_eq!(
+            source.weather_word(),
+            None,
+            "the player has said nothing yet"
+        );
+        source.push_event(forecast(Some(now + 3600)));
+        source.poll();
+        assert_eq!(
+            source
+                .weather_word()
+                .map(|word| word.map(|held| held.until)),
+            Some(Some(now + 3600))
+        );
+        // Over by this display's clock: still the player's last word.
+        source.push_event(forecast(Some(now - 1)));
+        assert!(source.poll().weather.is_none());
+        assert_eq!(
+            source
+                .weather_word()
+                .map(|word| word.map(|held| held.until)),
+            Some(Some(now - 1))
+        );
+        // The player says there is none: that is its word.
+        source.push_event(decode_event(br#"{"kind":"weather","off":true}"#).unwrap());
+        source.poll();
+        assert_eq!(source.weather_word(), Some(None));
+        // A kept reading is shown and is not the player's word; the
+        // player's first word takes its place.
+        let mut source = TapSource::new(8, 1.0)
+            .without_player()
+            .with_weather(reading(now + 3600));
+        assert!(source.poll().weather.is_some());
+        assert_eq!(
+            source.weather_word(),
+            None,
+            "kept, not said in this session"
+        );
+        source.push_event(decode_event(br#"{"kind":"weather","off":true}"#).unwrap());
+        assert!(source.poll().weather.is_none(), "the player's word stands");
+        assert_eq!(source.weather_word(), Some(None));
     }
 }
 
