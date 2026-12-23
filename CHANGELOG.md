@@ -2,6 +2,17 @@
 
 All notable changes to Glass are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.83] - 2026-12-23
+
+### Fixed
+
+- **A forecast no longer outlives its reading on a remote or in a browser view.** A reading is shown for three hours. At its end the player cleared it on every display it could reach, but a remote, or a page left open, whose player had been switched off in the meantime was never told, and went on showing the last forecast with nothing to say how old it was. The player now says each reading with the moment it ends, and every display lets go of the forecast at that moment by its own clock, with or without the player: the player's screen, a browser view and the remotes alike. The forecast comes back with the player's next reading. It needs glass-evo 0.11.83, on the player and on a remote; an older one shows the forecast as it did. A display's clock should be right: one that is ahead of the player's lets a forecast go that much early. For a display of your own: the channel's `weather` line carries `until`, in seconds since 1970 on the player's clock, and a remote's hello may carry `clock`; the Contracts page of the wiki has both.
+- **Find a problem's line on a stale reading named the wrong time.** It called the reading "older than the hour the player asks at". The player asks every half hour and shows a reading for three hours, and the line now says the reading's age beside those three hours.
+
+### Diagnostics
+
+A remote says its own clock when it joins, and the player holds it against its own. Find a problem, under the remotes and under the forecast, names the remote whose clock is furthest from the player's, from five minutes, with the minutes: ahead as a cause, since a forecast leaves that remote early and does not show at all from three hours, and behind as a note. Where every remote's clock is within five minutes it says so. The status sheet's Connected row says the minutes beside such a remote, as "clock 12 min ahead of the player's". A remote that says no clock is not judged. The Troubleshooting page has two new rows: the forecast that left a remote or a page while the player was off, and the remote whose clock is not the player's. On the remote itself the log says once "the last reading is over"; its settings page needs none.
+
 ## [0.11.82] - 2026-12-11
 
 ### Added
