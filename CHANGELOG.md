@@ -2,6 +2,16 @@
 
 All notable changes to Glass are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.89] - 2026-12-23
+
+### Fixed
+
+- **This release carries 0.11.88, which was not published for Glass.** The release's own check stopped at one of the plugin's tests: it made a moment "245 seconds ago" from a clock that counts from the machine's start, and the build machine had been up for 224 seconds. The test came with 0.11.76 and had passed since on build machines that were older when they reached it. It now hands the code its clock, and the check refuses a plugin test that reads a clock counting from the machine's start. What 0.11.88 lists is in this release unchanged: Play here follows a player that was switched off, restarted or lost its power, on Anymote, the Face tab and a remote display; the player lets go of a listener that went without a word; and a listener turned away by a player that has its eight says so and asks less often.
+
+### Diagnostics
+
+None new: the change is in the build's check. The Troubleshooting rows that came with 0.11.88 name this release as the one that has the fixes.
+
 ## [0.11.88] - 2026-12-23
 
 ### Fixed
