@@ -2,6 +2,19 @@
 
 All notable changes to Glass are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.86] - 2026-12-23
+
+### Fixed
+
+- **A remote notices that its player went without a word, and follows it when it is back.** A player switched off at the wall, or with a cable pulled, says no goodbye, and the remote's link had no check that the other end was still there: the remote went on showing the last track, its page said connected, and when the player came back the remote did not follow it until it was started again. Since 0.7.0. The link now asks the other end for a sign of life after five seconds of silence, and is over when the asks stay unanswered: the remote says "waiting for the player" some ten seconds after the player's last word, tries for it from then on, and follows it within seconds of its return. On Linux and Android a word the remote itself sent and the player never took ends the link in the same time.
+- **The player lets go of a remote that went without a word.** The same check was missing at the player's end: a remote whose machine was switched off at the wall or fell asleep stayed in the Remotes tab's list as connected until the player's restart. It now leaves the list about a quarter of a minute after its last word. One case stays the system's: a line the player wrote to a remote that went in the same seconds is the system's to give up on, and that remote stays listed until it does.
+
+The check is TCP's own keepalive: the two systems ask and answer with nothing said on the channel, so a remote and a player of different releases check each other, and one that is only busy is never taken for gone.
+
+### Diagnostics
+
+The Troubleshooting page has a row for each end: a remote that shows the last track after its player's power went, and a remote listed though it was switched off. Find a problem and the status sheet need no new check: with the fix the remote's page and the player's list say what is so.
+
 ## [0.11.85] - 2026-12-23
 
 ### Fixed
