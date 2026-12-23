@@ -2,6 +2,17 @@
 
 All notable changes to Glass are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.85] - 2026-12-23
+
+### Fixed
+
+- **A remote left running while its player is off goes on drawing.** With the player switched off a remote drew one or two frames a second where it draws sixty: its window stood still most of every second, a clock with seconds jumping. The remote tried for its link to the player, and asked Volumio what plays, on the loop that draws, and a machine that is off answers nothing, so every try waited its whole time. Since 0.7.0. The link is now tried, and Volumio asked, beside the drawing loop; a try that has ended is taken up with the next frame, and the next try comes two seconds after it. A remote whose player is there starts and shows as before.
+- **The player's own screen asks Volumio beside its drawing as well.** While the plugin's channel is gone the display asks Volumio itself what plays, and for its queue where the theme shows of it. It asked on the drawing loop, where an answer slow to come held the picture.
+
+### Diagnostics
+
+The profile line (`GLASS_PROFILE`) says the longest of its sixty frames, so a loop that stood still for a moment shows where the average hides it; the Logging and Tests pages say so. The Troubleshooting page has a row for a remote whose picture stands still while its player is off. Find a problem and the status sheet need none: the player cannot see how a remote draws, and the remote's own page says "waiting for the player" as before.
+
 ## [0.11.84] - 2026-12-23
 
 ### Fixed
