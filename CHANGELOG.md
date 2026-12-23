@@ -2,6 +2,21 @@
 
 All notable changes to Glass are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.91] - 2026-12-23
+
+### Fixed
+
+- **Glass names the right cause when one of Volumio's own outputs is on.** Volumio serves its own outputs (its Play here in a browser, a Cast or Sonos speaker, a multiroom group) through a switch of its own that stands above Glass's tap in the player's sound path. While such an output is on, the switch hands the sound to it and nothing comes to the tap: the screen shows the track and the meters rest. Glass took this for a source that plays below the tap. The Status tab's Player line said "not measured: the source plays below the tap" (since 0.7.0), Find a problem said to restart the source's plugin or the player (since 0.7.93), and under "Play here is silent or missing" that the tap writes no audio ring and to restart the player (since 0.11.11). None of it was so, and no restart helped. Glass now follows the sound path as Volumio wrote it, through the switch's current target, and says what it finds. The Player line reads "not measured: one of Volumio's own outputs is on and takes the sound above the tap", with the name Volumio gives the target. Find a problem names that as the cause under "The meters show but do not move" and under "Play here is silent or missing", says that a restart changes nothing and that the output is turned off in Volumio's outputs menu; while nothing plays it notes that the switch leads past the tap. Where the path leads to the tap, or cannot be followed, every line reads as before, and sound that reaches the tap is measured whatever the switch says. The words are in all eleven languages. Reported on the forum.
+- **The tap is no longer said to head the sound path.** The Status tab's Audio path row and Find a problem said that the tap heads the ALSA chain. It stands in the chain, below Volumio's switch, and both say so now; the row also says where the switch leads at the moment, to the tap or past it.
+
+### Changed
+
+- **The Manager's status answer carries the sound path.** `/api/status` has `soundPath`: `route` (`tap`, `away` or `unknown`), the first switch on the path with its current target, and the names of the PCMs passed. `measuring.state` has a new value, `elsewhere`, with `to` the switch's target, beside `measured`, `stopped`, `format` and `below`.
+
+### Diagnostics
+
+Find a problem has the new cause in two of its checks (is what plays measured, and Play here) and a new note in a third (the tap), for a player at rest with such an output on. The status sheet's Audio path row says where Volumio's switch leads. The Troubleshooting page says it under "The meters show but do not move", has a new row under "Play here is silent or missing", and a line for what an older release says in this state.
+
 ## [0.11.90] - 2026-12-23
 
 ### Added
