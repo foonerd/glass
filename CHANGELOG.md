@@ -2,6 +2,17 @@
 
 All notable changes to Glass are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.84] - 2026-12-23
+
+### Fixed
+
+- **A browser view no longer stops when the display writes to its log.** On the Face tab and in Anymote the face could stop and the page say "The face could not start:". The display stamps each line it logs with the time, and the module a page runs has no system clock to ask: asking stopped it. Any line the display logged in a browser view did this, since 0.9.13; in 0.11.83 the end of a forecast reading logs one, so a view open at that moment stopped for certain. The log's time in a browser is now the page's own, handed in with every frame like the display's. The player's screen and the remotes were not affected.
+- **A browser view whose face stopped says the first cause.** It said what the page's next call met in the stopped module ("RefCell already borrowed") in the place of the words that stopped it.
+
+### Diagnostics
+
+The Troubleshooting page has a row for a browser view that says "The face could not start:": the words after it are the module's own and belong in a report. Find a problem and the status sheet need none: the page itself says it. The build now refuses a browser module that can reach the system clock, in the workshop pass and at the release build (`scripts/face-module-gate.sh`), and the workshop pass runs the module as a page does through a forecast reading's end (`scripts/face-module-check.js`).
+
 ## [0.11.83] - 2026-12-23
 
 ### Fixed
