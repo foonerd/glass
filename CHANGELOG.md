@@ -2,6 +2,30 @@
 
 All notable changes to Glass are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.90] - 2026-12-23
+
+### Added
+
+- **A remote started while the player is off shows the player's look.** Until now a remote whose player did not answer at its start said "The player cannot be reached" and showed nothing else until the player was back. A remote keeps what it last brought over from its player, and now starts from it: it gives the player two seconds to answer, the look-up of its name included, then shows the look it last showed, with the clock and the idle screen, and asks the player again every five seconds beside the picture. At the player's first answer it takes the player's look as it now is and goes on as ever. A theme chosen on the remote's settings page in the meantime is taken then. It needs glass-evo 0.11.90 on the remote and the Glass interface shown there. A remote that has not shown this player yet, and one whose settings do not show the Glass interface, has nothing to show the absence with and says "The player cannot be reached" as before. The forecast is not among what is kept: it comes with the player.
+- **Every display says that its player is away.** A remote whose link to Glass on its player has been gone for ten seconds, and a browser view (the Face tab, Anymote) ten seconds after its stream broke, takes the player for away. It lets go of the track, the artwork and the progress, which it can no longer vouch for, shuts the sheet and the pages, takes no touch but the one that wakes a dark screen, and sets a small mark, a pulled plug, in the place of the bar's last control. The mark moves with the burn-in guard. The moment the player is heard again the mark goes and the display follows the player as before; a bar that stays comes back by itself, one that leaves waits for a touch, as ever. A restart of the player's plugin that is over within ten seconds shows nothing of this. A remote follows Glass on its player, not Volumio alone: where the plugin is stopped while Volumio plays on, the remote shows the idle screen and the mark after those ten seconds. It needs glass-evo 0.11.90; with an older one a display shows as it did.
+- **The remote's settings page says it.** In the Status panel the Channel row says "not connected" and since when the player has not answered, the Synced row says from when the look on the screen was kept and that the player is asked again every few seconds, and the Showing row says "the player is away: showing what was kept". The Play here row says "not reachable: the player does not answer" and reaches for nothing; its switch stands as set for when the player answers.
+
+### Changed
+
+- **For a display or an overlay of your own.** An overlay's `input` carries `away`, true while the display has no link to Glass on its player. A page tells the face module through its `event` export, as the line `{"kind":"away","away":true}`. A remote's `GET /api/state` says `away_since` and `kept_at` in its status, in seconds since 1970, 0 while the player answers. The Contracts and Remotes pages of the wiki have them.
+
+### Fixed
+
+- **A remote whose player is known by a name could stand at its start for most of a minute.** Where nothing answered for the name (the router off with the player, a resolver that is slow), the five seconds a remote gives its player did not cover the look-up of the name, and the remote waited for as long as the system took: 42 seconds on the test machine. Since 0.7.0. The wait now covers the look-up.
+- **The settings page never said why a player was not reached.** Its Showing row said "reaching the player" all through the screen "The player cannot be reached": the reason was written after the wait and replaced at once. The same held for a sync that failed. Since 0.7.3. "player unreached" and "sync failed" now stand there with the reason for as long as the screen does.
+- **"The player cannot be reached" named `localhost` as the address of the settings page** where the player was known by a name and was off. Since 0.7.3. The screen names the remote's own address.
+- **A remote's settings page showed a red error at every opening while its player was off.** "The player's themes could not be read", with the system's own reason. Since 0.7.3. A page whose remote does not reach its player says so in a line under the list of the player's themes, and fetches the list by itself the moment the player is back. The error stays for a list that a player the remote does reach fails to give.
+- **A remote stood still for a third of a second, once, as its player went.** Its first ask of Volumio after the link broke held a frame for the answer. Since 0.11.85. A display that has heard its player asks beside the picture from the first ask.
+
+### Diagnostics
+
+The Troubleshooting page has seven new rows under the remote displays: the mark and what it means; "The player cannot be reached" at a start, and which remote still shows it; no forecast at a start from what was kept; and the faults above as an older release shows them. Find a problem and the status sheet have no new line: both run on the player, which is the one that is away. The remote says it itself: on its settings page (the Channel, Synced, Showing and Play here rows) and in its log ("the player does not answer", with the reason and "showing what was kept of it"; "the player has not been reached for 10 seconds: it is taken to be away"; "the player is reached again").
+
 ## [0.11.89] - 2026-12-23
 
 ### Fixed
