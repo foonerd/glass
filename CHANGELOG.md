@@ -2,6 +2,17 @@
 
 All notable changes to Glass are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.87] - 2026-12-23
+
+### Fixed
+
+- **Anymote and the Face tab notice that the player went without a word, and follow it when it is back.** A player switched off at the wall, or with a cable pulled, says no goodbye, and the page's stream had no check of its own that the player was still there: the page went on showing the last track as live for a minute and more, said nothing, and when the player was back it showed the player again only at the browser's own next try, half a minute later in Chrome. Since 0.7.41. The player now says a word to every page each five seconds and tells the page so; a page that hears nothing for three such periods says "Waiting for the player" in its state line and asks for its stream anew, and a try that a machine switched off never answers is given up after ten seconds and made again. The page says that it waits about a quarter of a minute after the player's last word, and shows the player within seconds of its return. The state line does not show in full screen.
+- **The player lets go of a page that takes nothing.** What the player sends to a page it kept until the page took it, without limit: with a page whose machine went or slept (a phone with its screen locked, a laptop with its lid shut), everything sent to it stayed in the player's memory until the system gave up on the link or the page woke. The player now looks at what waits for each page every five seconds, and lets go of a page when more than a megabyte has waited for it, and no less than at the look before, two looks running: ten to fifteen seconds. Such a page asks again by itself when it is back. A page that is only slow and catches up is left alone, and so is a long queue, which is more than a megabyte in one line and taken in a moment.
+
+### Diagnostics
+
+The Troubleshooting page has a row for each: a page that shows the last track after the player's power went, and the player's memory climbing while a page sleeps. Find a problem and the status sheet need no new check: the page says what is so, and the plugin's log has a line each time a page is let go.
+
 ## [0.11.86] - 2026-12-23
 
 ### Fixed
