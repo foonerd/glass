@@ -2,6 +2,19 @@
 
 All notable changes to Glass are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.88] - 2026-12-23
+
+### Fixed
+
+- **Play here on Anymote and the Face tab follows a player that was switched off, restarted or lost its power.** A page took a player that did not answer for a switch turned off: when the player was switched off or restarted, the page said that Play here is off on the player, hid its button, and the sound did not come back with the player. After a loss of power the sound's link had no check of the player at all: the browser's own took the sound up after a short absence, and after some minutes gave it up for good. Since 0.11.11. The page now keeps the sound wanted and its button in place, waits for the player as it does for the picture, and takes the sound up again by itself within seconds of the player's return. Only the player's own switch going off ends it.
+- **The player lets go of a listener that went without a word.** A phone out of the network's reach, or a machine asleep, stayed counted as a listener of Play here for as long as the player stood still: it held one of the eight places, and the small sound server never left. Since 0.11.11. The player now checks a listener's link as it checks a remote's, and lets the listener go about a quarter of a minute after its last word. While the player plays, such a listener was let go already.
+- **A remote with Play here on notices that its player went, and says so.** Through a loss of power at the player, the remote's Play here row went on saying "waiting for the stream" while the same page said that the player was not connected. Since 0.11.16. The sound's link now asks the player for a sign of life after five seconds of silence and is over when none comes within five more: the remote lets its audio output go, the row says not reachable about a quarter of a minute after the player's last word, and the sound plays again by itself within seconds of the player's return. While a player is off the remote's log has one line for it, where it had two at every try.
+- **A listener turned away by a player that has its eight says so, and asks less often.** A remote that found the eight places taken said "reaching the player's sound" in its Play here row and never why, and a remote and a page alike asked the player for the sound again once a second for as long as it lasted. On a remote since 0.11.16, on a page since 0.11.11. The remote's row now says too many listeners on the player, as the page's line does, for as long as it is so; the asks come a second, two, then every four seconds apart; and the sound plays within seconds of a place coming free.
+
+### Diagnostics
+
+The Troubleshooting page has a row for each: Play here stopped on a page after a restart, listeners counted that are gone, a remote's row and log while its player is off, and a remote that never says that too many listen. Find a problem and the status sheet need no new check: the page's line, the remote's Play here row and the Status tab's count of listeners say what is so.
+
 ## [0.11.87] - 2026-12-23
 
 ### Fixed
