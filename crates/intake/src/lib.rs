@@ -2256,6 +2256,10 @@ pub struct TapSource {
     /// Play here: served, as the config line says; on and at what gain,
     /// as the host's own line says.
     play_here: lead::PlayHere,
+    /// The host's word that it has no link to its player: a remote says it
+    /// with `set_away`, a page with a line of its own. While it stands
+    /// nothing plays as far as this source says, whatever was last heard.
+    away: bool,
     showing_seen: Option<(String, String)>,
     show_asked: Option<String>,
     /// The plugin's answer to a probe request, until taken.
@@ -2582,6 +2586,7 @@ impl TapSource {
                 here: cfg!(target_arch = "wasm32"),
                 ..Default::default()
             },
+            away: false,
             showing_seen: None,
             show_asked: None,
             probed_seen: None,
@@ -2670,6 +2675,26 @@ impl TapSource {
                 ..DataSourceSpec::default()
             }),
         }
+    }
+
+    /// A source with no player behind it: nothing measured, nothing heard
+    /// and nothing asked, for a remote display that shows from what it
+    /// kept while its player cannot be reached. Nothing plays as far as it
+    /// knows, and it says that its player is away from its first poll.
+    pub fn away() -> Self {
+        let mut source = Self::new(DEFAULT_SPECTRUM_BINS, DEFAULT_METER_MAX).without_player();
+        source.away = true;
+        source
+    }
+
+    /// The host's word on its link to the player, said as often as it
+    /// likes: without one (`away`) every poll says that nothing plays,
+    /// whatever was last heard of the player, and carries the word to a
+    /// face ([`lead::Input::away`]). What the player says once the link is
+    /// back is taken as ever. A page in a browser says the same with a line
+    /// of its own (`{"kind":"away","away":true}`).
+    pub fn set_away(&mut self, away: bool) {
+        self.away = away;
     }
 
     /// Never ask the player for now-playing text, nor listen for it. For
@@ -3264,6 +3289,7 @@ impl Source for TapSource {
                     self.play_here.on = on;
                     self.play_here.gain = gain;
                 }
+                Event::Away { away } => self.away = away,
                 Event::Showing { theme, meter } => self.showing_seen = Some((theme, meter)),
                 Event::Show { meter } => self.show_asked = Some(meter),
                 Event::Weather(weather) => {
@@ -3334,7 +3360,11 @@ impl Source for TapSource {
                 arrived = self.state_ask.take();
                 let due = self.metadata_at.is_none_or(|at| at.elapsed() >= every);
                 if arrived.is_none() && due && self.state_ask.begin(self.ask_state) {
-                    first = !self.asked_before;
+                    // The brief wait is for a display with nothing to
+                    // paint from yet. One that heard its player before,
+                    // by the channel that has now gone, has: its first
+                    // ask holds no frame.
+                    first = !self.asked_before && self.metadata_at.is_none();
                     self.asked_before = true;
                     if first {
                         arrived = self.state_ask.take_within(FIRST_ANSWER);
@@ -3541,6 +3571,14 @@ impl Source for TapSource {
             );
         }
 
+        // The host has no link to its player: nothing plays as far as this
+        // display knows. What was last heard is a track of then, not of
+        // now, and a face shows its own screen with a mark; what the
+        // player says when the link is back is taken anew.
+        if self.away {
+            metadata = lead::Metadata::default();
+        }
+
         Input {
             levels: self.levels_held,
             heard,
@@ -3548,6 +3586,8 @@ impl Source for TapSource {
             play_here: self.play_here.clone(),
             // A remote's own word, said by the remote each frame.
             player_page: false,
+            // The host's word, as it gave it to this source.
+            away: self.away,
             bins: Bins {
                 values: self.spectrum_held.clone(),
                 bank: self.bank_held.clone(),
@@ -3919,6 +3959,7 @@ pub fn input_from_records(
         standby: false,
         themes: None,
         queue_position: None,
+        away: false,
     }
 }
 
@@ -4904,6 +4945,72 @@ mod browse_tests {
         cleared.push_event(decode_event(line).unwrap());
         assert_eq!(cleared.poll().language, "fr", "nothing set is the player's");
     }
+
+    /// A remote display that shows from what it kept while its player
+    /// cannot be reached: its source has no player behind it.
+    #[test]
+    fn a_source_with_no_player_behind_it_says_that_nothing_plays_and_sends_nothing() {
+        let mut source = TapSource::away().with_language("de");
+        assert!(!source.channel_connected());
+        assert!(
+            !source.command(&Command::new("toggle")),
+            "a command has nowhere to go, and says so"
+        );
+        for _ in 0..3 {
+            let input = source.poll();
+            assert_eq!(
+                input.metadata.status, "",
+                "nothing plays as far as it knows"
+            );
+            assert_eq!(input.metadata.title, "");
+            assert!(input.weather.is_none(), "nothing was heard of the player");
+            assert_eq!(input.language, "de", "the dates in the language kept");
+            assert!(input.away, "and it says that its player is away");
+        }
+        assert_eq!(source.hop_stats(), (0, 0), "nothing measured");
+        assert!(!source.channel_connected());
+    }
+
+    /// A host that loses its link to a player that was playing: a remote
+    /// says so itself, a page with a line of its own.
+    #[test]
+    fn a_host_without_its_link_says_that_nothing_plays_until_the_link_is_back() {
+        let state = br#"{"kind":"state","state":{"status":"play","title":"A track","artist":"An artist","volume":40}}"#;
+        let line = |away: bool| format!(r#"{{"kind":"away","away":{away}}}"#);
+        let mut source = TapSource::new(8, 1.0).without_player();
+        source.push_event(decode_event(state).unwrap());
+        let input = source.poll();
+        assert_eq!(input.metadata.status, "play");
+        assert_eq!(input.metadata.title, "A track");
+        assert!(!input.away, "a source says nothing of a link by itself");
+        // A remote's word.
+        source.set_away(true);
+        for _ in 0..2 {
+            let input = source.poll();
+            assert!(input.away);
+            assert_eq!(input.metadata.status, "", "a track of then, not of now");
+            assert_eq!(input.metadata.title, "");
+            assert_eq!(input.metadata, lead::Metadata::default());
+        }
+        // The link is back and the player has said nothing new yet: what
+        // was last heard of it stands until it does.
+        source.set_away(false);
+        let input = source.poll();
+        assert!(!input.away);
+        assert_eq!(input.metadata.title, "A track");
+        // A page's word, by its line, and the player's state on its return.
+        source.push_event(decode_event(line(true).as_bytes()).unwrap());
+        let input = source.poll();
+        assert!(input.away);
+        assert_eq!(input.metadata.status, "");
+        source.push_event(decode_event(line(false).as_bytes()).unwrap());
+        source.push_event(
+            decode_event(br#"{"kind":"state","state":{"status":"stop","title":""}}"#).unwrap(),
+        );
+        let input = source.poll();
+        assert!(!input.away);
+        assert_eq!(input.metadata.status, "stop");
+    }
 }
 
 #[cfg(test)]
@@ -5110,6 +5217,40 @@ mod asked_beside_tests {
         let started = Moment::now();
         let mut title = String::new();
         while title.is_empty() && started.elapsed() < Duration::from_secs(5) {
+            thread::sleep(Duration::from_millis(10));
+            title = source.poll().metadata.title;
+        }
+        assert_eq!(title, "Late");
+    }
+
+    /// A display that heard its player by the channel has a picture to
+    /// paint from: when the channel goes, the first ask of the player holds
+    /// no frame. Until 0.11.89 it was waited for like the first of all,
+    /// and a remote stood still for a third of a second as its player went.
+    #[test]
+    fn the_first_ask_of_a_player_already_heard_holds_no_frame() {
+        fn slow() -> NowPlaying {
+            thread::sleep(Duration::from_millis(900));
+            playing("Late")
+        }
+        let mut source = asking(slow, no_queue);
+        source.push_event(
+            decode_event(br#"{"kind":"state","state":{"status":"play","title":"Heard"}}"#).unwrap(),
+        );
+        assert_eq!(source.poll().metadata.title, "Heard");
+        // The channel is gone and the state old enough to ask after.
+        source.metadata_every = Some(Duration::ZERO);
+        let started = Moment::now();
+        assert_eq!(source.poll().metadata.title, "Heard");
+        assert!(
+            started.elapsed() < FIRST_ANSWER / 2,
+            "the poll that began the ask took {:?}",
+            started.elapsed()
+        );
+        // The answer is taken when it has come, as ever.
+        let started = Moment::now();
+        let mut title = String::from("Heard");
+        while title == "Heard" && started.elapsed() < Duration::from_secs(5) {
             thread::sleep(Duration::from_millis(10));
             title = source.poll().metadata.title;
         }

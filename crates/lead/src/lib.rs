@@ -4187,6 +4187,15 @@ pub struct Input {
     /// The playing track's place in the queue, where the player says.
     #[serde(default)]
     pub queue_position: Option<u32>,
+    /// The host's word that it has no link to its player: a remote display
+    /// whose player is switched off or out of reach, one started while the
+    /// player was away among them, and a page in a browser whose stream
+    /// from the player fell silent. A face then says so with a mark and
+    /// offers nothing that commands the player; and nothing plays as far
+    /// as such a host knows, whatever it last heard. The host's own word;
+    /// the player's own screen never says it.
+    #[serde(default)]
+    pub away: bool,
 }
 
 /// Geometry the scene is plotted into. Pixels stay in `expose`.

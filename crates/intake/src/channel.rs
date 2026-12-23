@@ -54,6 +54,11 @@ pub enum Event {
         on: bool,
         gain: u8,
     },
+    /// The host's word that it has no link to its player, or has one
+    /// again: a page whose stream from the player fell silent. A line a
+    /// page makes for its own module; it never travels. A remote display
+    /// says the same to its source directly.
+    Away { away: bool },
     /// The meter the player's own display shows, for remotes that follow it.
     Showing { theme: String, meter: String },
     /// A meter the player's own display is asked to show: a button pressed
@@ -721,6 +726,12 @@ pub fn decode(line: &[u8]) -> Option<Event> {
                 .unwrap_or(0)
                 .min(100) as u8,
         }),
+        // The word must be there and a yes or a no: a line that only
+        // names the kind says nothing, and is no line.
+        "away" => value
+            .get("away")
+            .and_then(Value::as_bool)
+            .map(|away| Event::Away { away }),
         "showing" => Some(Event::Showing {
             theme: text("theme"),
             meter: text("meter"),
@@ -941,6 +952,31 @@ mod decode_tests {
             }),
             "the gain is held to a hundred; the served word is the host's to give or not"
         );
+    }
+
+    #[test]
+    fn a_hosts_word_that_its_player_is_away_is_a_yes_or_a_no_and_nothing_else() {
+        assert_eq!(
+            decode(br#"{"kind":"away","away":true}"#),
+            Some(Event::Away { away: true })
+        );
+        assert_eq!(
+            decode(br#"{"kind":"away","away":false}"#),
+            Some(Event::Away { away: false })
+        );
+        for line in [
+            &br#"{"kind":"away"}"#[..],
+            br#"{"kind":"away","away":"yes"}"#,
+            br#"{"kind":"away","away":1}"#,
+            br#"{"kind":"away","away":null}"#,
+        ] {
+            assert_eq!(
+                decode(line),
+                None,
+                "no word, no line: {}",
+                String::from_utf8_lossy(line)
+            );
+        }
     }
 
     #[test]

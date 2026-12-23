@@ -1204,6 +1204,12 @@ fn session(
                 }
             }
         }
+        // A remote says whether it has a link to its player: without one
+        // the source says that nothing plays, and a face says so with a
+        // mark and offers nothing that commands the player.
+        if let Some(remote) = remote.as_deref_mut() {
+            remote.link_tick(&mut source);
+        }
         let mut input = source.poll();
         // A remote that keeps a theme of its own answers the face's
         // gallery of themes for itself: the one on show is its own, and a
@@ -1508,6 +1514,13 @@ fn session(
             if leave.is_none() && remote.settings_changed() {
                 reload = Some("settings changed");
                 leave = Some("settings changed");
+            }
+            // A session begun from what was kept, its player away: the
+            // player answers again, and the start that follows brings what
+            // it has now.
+            if leave.is_none() && remote.player_answered() {
+                reload = Some("the player answers again");
+                leave = Some("the player answers again");
             }
             remote.note(&source, &skin, governor.target(), input.bins.bank[0].len());
             // Whether the window on the X server is the size the display

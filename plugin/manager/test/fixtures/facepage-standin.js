@@ -37,6 +37,9 @@ function element(id, hidden) {
 // options.timeouts: the page's timeouts run by the test's clock (unless
 // set none ever runs: a test of the stream alone needs none of them).
 // options.player: the player's word about Play here as the page loads.
+// options.module: a module stands in for the one a page brings. It takes
+// the lines the page hands it (p.lines, in order) and does nothing else;
+// what follows a module's load, the theme, is never answered.
 function page(options) {
   options = options || {};
   // p.player is the player's word about Play here: undefined never answers,
@@ -67,6 +70,27 @@ function page(options) {
   AudioContext.prototype.resume = function () { this.state = 'running'; return Promise.resolve(); };
   AudioContext.prototype.suspend = function () { this.state = 'suspended'; return Promise.resolve(); };
 
+  // The module's stand-in: memory the page writes a line into, and the
+  // line taken as the page hands it over.
+  p.lines = [];
+  const held = new ArrayBuffer(1 << 16);
+  const moduleExports = {
+    memory: { buffer: held },
+    alloc: function () { return 0; },
+    free: nothing,
+    answer_ptr: function () { return 0; },
+    answer_len: function () { return 0; },
+    event: function (ptr, len) { p.lines.push(Buffer.from(held, ptr, len).toString('utf8')); return 0; }
+  };
+  class RuntimeError extends Error {}
+  const standInAssembly = {
+    RuntimeError: RuntimeError,
+    instantiate: function () { return Promise.resolve({ instance: { exports: moduleExports } }); }
+  };
+  const answered = function (body) {
+    return Promise.resolve({ ok: true, status: 200, json: function () { return Promise.resolve(body); }, arrayBuffer: function () { return Promise.resolve(new ArrayBuffer(0)); } });
+  };
+
   class PageDate extends Date { static now() { return p.now; } }
   const window = { addEventListener: nothing, AudioContext: AudioContext };
   const context = {
@@ -86,6 +110,8 @@ function page(options) {
     // The player's word about Play here as the test set it; every other
     // request is never answered: the module is not what is tested here.
     fetch: function (url) {
+      if (options.module && String(url) === '/api/face/module') return answered({ module: 'glass', url: '/face/stand-in.wasm', theme: null });
+      if (options.module && String(url) === '/face/stand-in.wasm') return answered(null);
       if (String(url) !== '/api/play-here' || p.player === undefined) return new Promise(nothing);
       p.asks++;
       const player = p.player;
@@ -98,6 +124,7 @@ function page(options) {
     atob: atob,
     console: console
   };
+  if (options.module) context.WebAssembly = standInAssembly;
   vm.runInNewContext(source, context, { filename: 'face-page.js' });
   p.face = window.GlassFace;
   p.face.init({});

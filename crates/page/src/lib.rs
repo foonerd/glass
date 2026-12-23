@@ -1685,6 +1685,66 @@ mod tests {
         );
     }
 
+    /// A face that keeps what it was told of the player at every frame:
+    /// whether it is away, and what it plays.
+    struct Told(Rc<RefCell<Vec<(bool, String)>>>);
+
+    impl Overlay for Told {
+        fn covers(&mut self, _view: &View) -> Cover {
+            Cover::New
+        }
+        fn draw(&mut self, _frame: &mut expose::Frame, view: &View) -> bool {
+            self.0
+                .borrow_mut()
+                .push((view.input.away, view.input.metadata.status.clone()));
+            true
+        }
+        fn pointer(&mut self, _kind: PointerKind, _x: i32, _y: i32, _view: &View) -> bool {
+            false
+        }
+        fn commands(&mut self) -> Vec<intake::Command> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn a_pages_word_that_its_player_is_away_reaches_the_face_whenever_it_is_said() {
+        let _serial = serial();
+        let told = Rc::new(RefCell::new(Vec::new()));
+        let mut page = Page::with_overlay(Box::new(Told(told.clone())));
+        // Said before the theme is on show, as by a page that loads its
+        // module while the player is away: kept for the meter put on show.
+        assert!(page.event(br#"{"kind":"state","state":{"status":"play","title":"A track"}}"#));
+        assert!(page.event(br#"{"kind":"away","away":true}"#));
+        page.configure(&config_json()).expect("a plan");
+        theme_into_table(&mut page, "480x320");
+        page.start(None).expect("the meter on show");
+        page.zone(60, "BST");
+        let mut now = 1_790_910_847_000;
+        let mut last = |page: &mut Page| {
+            now += 40;
+            page.frame(now).expect("a frame");
+            told.borrow().last().cloned().expect("the face was asked")
+        };
+        // Nothing plays as far as the face is told, whatever was heard.
+        assert_eq!(last(&mut page), (true, String::new()));
+        // The stream is back: the page says so, the feed replays the
+        // player's state, and the face has its player again.
+        assert!(page.event(br#"{"kind":"away","away":false}"#));
+        assert_eq!(last(&mut page), (false, "play".to_string()));
+        assert!(page.event(br#"{"kind":"state","state":{"status":"pause","title":"A track"}}"#));
+        assert_eq!(last(&mut page), (false, "pause".to_string()));
+        // Lost again under a meter on show, and through a step to another
+        // meter: the source stays, and its word with it.
+        assert!(page.event(br#"{"kind":"away","away":true}"#));
+        assert_eq!(last(&mut page), (true, String::new()));
+        page.start(None).expect("the meter put on show again");
+        assert_eq!(last(&mut page), (true, String::new()));
+        // A line that only names the kind is none.
+        assert!(!page.event(br#"{"kind":"away"}"#));
+        assert_eq!(last(&mut page), (true, String::new()));
+    }
+
     #[test]
     fn under_a_face_the_theme_stands_past_the_countdown() {
         let _serial = serial();

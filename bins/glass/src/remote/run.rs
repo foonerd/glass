@@ -10,9 +10,13 @@ use intake::remote::{frames_address, Beacon, Choice, NetHops, Sync, DEFAULT_BEAC
 use intake::{Overrides, RemoteHello, TapSource};
 use lead::SkinDesc;
 use pane::{Anchor, Shown, Surface, WindowMode, WindowOptions};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
 use std::process::ExitCode;
 
-use super::config::{Place, Player, RemoteConfig, ThemeChoice, WindowMode as ConfiguredMode};
+use super::config::{
+    FaceShown, Place, Player, RemoteConfig, ThemeChoice, WindowMode as ConfiguredMode,
+};
 use super::exit;
 use super::gallery;
 use super::playhere;
@@ -23,6 +27,216 @@ use crate::{session, Outcome, Run};
 const RETRY: Duration = Duration::from_secs(5);
 /// How often the status for the page is refreshed.
 const STATUS_EVERY: Duration = Duration::from_secs(1);
+/// How long a start waits for the player's manager where it has something
+/// of its own to show meanwhile, what it kept of this player: the manager
+/// is then asked on beside the picture, at its full wait.
+const KEPT_START_WAIT: Duration = Duration::from_secs(2);
+/// What the look-up of this remote's address towards its player is given
+/// once the ask of the player has had its own time.
+const TOWARDS_WAIT: Duration = Duration::from_millis(100);
+/// How long a remote's link to its player is down before its face is told
+/// that the player is away: longer than the player's plugin takes to start
+/// again after an update, which is no absence.
+const AWAY_AFTER: Duration = Duration::from_secs(10);
+
+/// The file the player's last word is kept in, beside the sync's ledger.
+const KEPT_WORD: &str = ".player.json";
+
+/// The player's last word about itself, kept beside the files a sync
+/// brought: what a start takes of the player before anything is shown (its
+/// name, its release, its ports, its language), for a start while the
+/// player cannot be reached.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct Kept {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    release: String,
+    #[serde(default)]
+    frames_port: u16,
+    #[serde(default)]
+    channel_port: u16,
+    #[serde(default)]
+    manager_port: u16,
+    #[serde(default)]
+    player_port: u16,
+    /// The player's language as its channel last said it; empty where none
+    /// was said yet, and left as it was while this remote keeps a language
+    /// of its own.
+    #[serde(default)]
+    language: String,
+    /// When the sync that brought the files ended, in seconds since 1970.
+    #[serde(default)]
+    at: u64,
+}
+
+impl Kept {
+    /// The word of a player that just answered and whose files were just
+    /// brought, with the language heard of it before.
+    fn of(beacon: &Beacon, language: &str, at: u64) -> Self {
+        Self {
+            name: beacon.name.clone(),
+            release: beacon.release.clone(),
+            frames_port: beacon.frames_port,
+            channel_port: beacon.channel_port,
+            manager_port: beacon.manager_port,
+            player_port: beacon.player_port,
+            language: language.to_string(),
+            at,
+        }
+    }
+
+    /// The word kept in `home`. None where there is none, where it cannot
+    /// be read as one, and where it names no ports: a file cut short is no
+    /// word to start from.
+    fn load(home: &Path) -> Option<Self> {
+        let bytes = std::fs::read(home.join(KEPT_WORD)).ok()?;
+        let kept: Self = serde_json::from_slice(&bytes).ok()?;
+        let ports = [
+            kept.frames_port,
+            kept.channel_port,
+            kept.manager_port,
+            kept.player_port,
+        ];
+        ports.iter().all(|port| *port != 0).then_some(kept)
+    }
+
+    /// Kept in `home`, whole or not at all: written beside and moved in.
+    fn save(&self, home: &Path) -> Result<(), String> {
+        let path = home.join(KEPT_WORD);
+        let part = home.join(format!("{KEPT_WORD}.part"));
+        let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        std::fs::write(&part, text).map_err(|e| format!("{}: {e}", part.display()))?;
+        std::fs::rename(&part, &path).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// The player as this word names it, at the address the settings give.
+    fn beacon(&self, host: &str) -> Beacon {
+        Beacon {
+            name: if self.name.is_empty() {
+                host.to_string()
+            } else {
+                self.name.clone()
+            },
+            host: host.to_string(),
+            frames_port: self.frames_port,
+            channel_port: self.channel_port,
+            manager_port: self.manager_port,
+            player_port: self.player_port,
+            release: self.release.clone(),
+            ..Default::default()
+        }
+    }
+}
+
+/// Where what a sync brings from the player at `address` is kept, under the
+/// remote's cache: a folder per player, named by its address as set.
+fn home_of(cache: &Path, address: &str) -> std::path::PathBuf {
+    cache.join(address.replace([':', '/'], "_"))
+}
+
+/// Whether a start whose player does not answer begins from what was kept
+/// of it, and with which word. It does where this display carries the
+/// Glass interface and shows it (the screen it then has of its own: the
+/// clock, the date, the picture) and a sync of this player ended well
+/// before: the player's word is here, the sync's ledger names the theme it
+/// ended with (`theme`), and the text of the theme the kept configuration
+/// names is here to be read (`theme_text`; a later sync that failed may
+/// have written the configuration and not got the theme). Else the status
+/// screen, as ever: a remote that shows meters alone has nothing of its
+/// own to show, and a player never shown has left nothing.
+fn kept_start(
+    face_built: bool,
+    face: FaceShown,
+    owner: &str,
+    kept: Option<Kept>,
+    theme: &str,
+    theme_text: bool,
+) -> Option<Kept> {
+    if !face_built || !face.shows(owner) || theme.is_empty() || !theme_text {
+        return None;
+    }
+    kept
+}
+
+/// Beside a session begun from what was kept: the player asked until it
+/// answers, the first ask at once (the start gave it less than its full
+/// wait), the next ones `rest` apart. At its first answer `answered` runs
+/// and the watch ends: the session then starts again, and the normal start
+/// brings what the player has now. It ends without a word once `stop` is
+/// set, the session having ended another way; an ask under way then is
+/// let finish and its answer dropped.
+fn watch_for_player(
+    ask: impl Fn() -> bool + Send + 'static,
+    rest: Duration,
+    stop: Arc<AtomicBool>,
+    answered: impl FnOnce() + Send + 'static,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || loop {
+        let there = ask();
+        if stop.load(Ordering::Acquire) {
+            return;
+        }
+        if there {
+            answered();
+            return;
+        }
+        let rested = Instant::now();
+        while rested.elapsed() < rest {
+            if stop.load(Ordering::Acquire) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50).min(rest));
+        }
+    })
+}
+
+/// A session begun from what was kept, its player not answering: the
+/// session itself asks nothing of the player. Dropped with the session,
+/// which ends the watch for the player beside it.
+struct AwayRun {
+    stop: Arc<AtomicBool>,
+    /// Set by the watch at the player's first answer: the session's word
+    /// to start again, and the next start's to give the player its full
+    /// wait.
+    answered: Arc<AtomicBool>,
+    /// The player's language as kept, for the dates.
+    language: String,
+}
+
+impl Drop for AwayRun {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+    }
+}
+
+/// How long a session has been without its link to the player.
+#[derive(Default)]
+struct LinkWatch {
+    down_since: Option<Instant>,
+}
+
+impl LinkWatch {
+    /// Whether, as of `now`, the link has been down for `AWAY_AFTER`: the
+    /// time is counted from the first look that found it down, and a link
+    /// that is up ends the count.
+    fn away(&mut self, connected: bool, now: Instant) -> bool {
+        if connected {
+            self.down_since = None;
+            return false;
+        }
+        let since = *self.down_since.get_or_insert(now);
+        now.duration_since(since) >= AWAY_AFTER
+    }
+
+    /// For how long, as of `now`, the link has been found down; nothing
+    /// while it is up.
+    fn down_for(&self, now: Instant) -> Duration {
+        self.down_since
+            .map(|since| now.duration_since(since))
+            .unwrap_or_default()
+    }
+}
 
 /// The first release of the player that takes a meter stepped to by hand.
 const STEPS_FROM: &str = "0.11.48";
@@ -128,6 +342,17 @@ pub struct RemoteSession {
     /// settings. None where the player's theme is followed, and where the
     /// player could not be asked as the session began.
     settings: Option<PlayerSettings>,
+    /// A session begun from what was kept, its player not answering; none
+    /// in a session whose player answered as it began.
+    away_run: Option<AwayRun>,
+    /// How long the link to the player has been down, and the word last
+    /// given to the face of it: said to the log and the page at a change.
+    link: LinkWatch,
+    away_said: bool,
+    /// The player's word as kept at this start and where it is kept: its
+    /// language comes over the channel after the start, and is kept then.
+    /// None in a session begun from what was kept.
+    kept: Option<(std::path::PathBuf, Kept)>,
 }
 
 struct ProbeRun {
@@ -202,8 +427,27 @@ impl RemoteSession {
         self.app.config().display.backdrop.wanted(player_says)
     }
 
-    /// The source for a session: the frames over the wire, the channel over TCP.
+    /// The source for a session: the frames over the wire, the channel over
+    /// TCP. For a session begun from what was kept, a source with no player
+    /// behind it: no socket is opened and no name resolved, and the dates
+    /// are in this remote's own language or the player's as kept.
     pub fn source(&self, skin: &SkinDesc) -> Result<TapSource, String> {
+        if let Some(away) = &self.away_run {
+            let config = self.app.config();
+            let language = if config.language.trim().is_empty() {
+                away.language.as_str()
+            } else {
+                config.language.as_str()
+            };
+            logline::say!(
+                Info,
+                "remotes",
+                "remote {} of {}: no player behind this session, nothing is asked of it by the display",
+                self.name,
+                self.beacon.name
+            );
+            return Ok(TapSource::away().with_language(language).with_skin(skin));
+        }
         let frames =
             frames_address(&self.beacon).map_err(|e| format!("{}: {e}", self.beacon.address()))?;
         let id = intake::remote::remote_id(&self.app.cache);
@@ -314,6 +558,16 @@ impl RemoteSession {
         self.app.generation() != self.generation
     }
 
+    /// Whether the player, away as this session began, has answered since:
+    /// the session then ends, and the start that follows brings what the
+    /// player has now. Never in a session whose player answered as it
+    /// began.
+    pub fn player_answered(&self) -> bool {
+        self.away_run
+            .as_ref()
+            .is_some_and(|away| away.answered.load(Ordering::Acquire))
+    }
+
     /// Whether the player is one that takes the word of a meter stepped to
     /// by hand (`meter`, from its 0.11.48): an older one would log the word
     /// as a command it does not know, so it is not sent one.
@@ -415,7 +669,44 @@ impl RemoteSession {
     /// Once a frame: the player's sound here as wanted and served, the
     /// face told the host's word, the Status panel's row kept.
     pub fn play_here_tick(&mut self, source: &mut TapSource, served: bool) {
-        self.play_here.tick(&self.app, &self.beacon, source, served);
+        let beacon = self.away_run.is_none().then_some(&self.beacon);
+        self.play_here.tick(&self.app, beacon, source, served);
+    }
+
+    /// Once a frame, before the source is polled: the source is told
+    /// whether this remote has no link to its player, and then says that
+    /// nothing plays and carries the word to the face. A session begun
+    /// from what was kept has none from its first frame; one whose player
+    /// answered as it began has none once its channel has been down for
+    /// `AWAY_AFTER`, and has one again the moment the channel is back.
+    /// Each change is said to the log, and the page is told since when the
+    /// player has not answered: since the channel was first found down, or
+    /// since the session began where it began without one.
+    pub fn link_tick(&mut self, source: &mut TapSource) {
+        let now = Instant::now();
+        let away = self.away_run.is_some() || self.link.away(source.channel_connected(), now);
+        source.set_away(away);
+        if away != self.away_said {
+            self.away_said = away;
+            let since = if away {
+                super::now_secs().saturating_sub(self.link.down_for(now).as_secs())
+            } else {
+                0
+            };
+            self.app.set_status(|s| s.away_since = since);
+            if self.away_run.is_none() {
+                if away {
+                    logline::say!(
+                        Info,
+                        "remotes",
+                        "the player has not been reached for {} seconds: it is taken to be away, nothing plays as far as this display knows",
+                        AWAY_AFTER.as_secs()
+                    );
+                } else {
+                    logline::say!(Info, "remotes", "the player is reached again");
+                }
+            }
+        }
     }
 
     /// Once a second, what the page shows about the session.
@@ -472,9 +763,26 @@ impl RemoteSession {
         let meter = skin.name.clone();
         let screen = [skin.width, skin.height];
         let language = source.language().to_string();
+        // The player's language, heard over the channel after the start, is
+        // kept with its word for a start while it cannot be reached; a
+        // language of this remote's own is not the player's and is not kept.
+        if let Some((home, kept)) = self.kept.as_mut() {
+            if !language.is_empty()
+                && kept.language != language
+                && self.app.config().language.trim().is_empty()
+            {
+                kept.language = language.clone();
+                if let Err(why) = kept.save(home) {
+                    logline::say!(Warn, "remotes", "the player's word is not kept: {why}");
+                }
+            }
+        }
+        let from_kept = self.away_run.is_some();
         self.app.set_status(|s| {
             s.language = language;
-            s.phase = if per_s > 0.0 {
+            s.phase = if from_kept {
+                "the player is away: showing what was kept".into()
+            } else if per_s > 0.0 {
                 "showing".into()
             } else if connected {
                 "showing, no frames: is the player playing?".into()
@@ -600,9 +908,7 @@ fn host_font() -> Option<String> {
             "/usr/share/fonts/noto/NotoSans-Regular.ttf".to_string(),
         ]
     };
-    candidates
-        .into_iter()
-        .find(|p| std::path::Path::new(p).is_file())
+    candidates.into_iter().find(|p| Path::new(p).is_file())
 }
 
 /// A face of this machine's for the status screen, every style the same.
@@ -1039,11 +1345,12 @@ pub fn monitors_of(surface: &Surface) -> Vec<super::MonitorInfo> {
 }
 
 /// The address a browser on the network reaches this remote's page at:
-/// this host as the player sees it, or, with no player set yet, the
-/// likeliest of this host's own addresses (a home network's 192.168 range
-/// first, then 10, then 172.16, then whatever the default route has).
-fn page_url(player_host: &str, player_port: u16, page_port: u16) -> String {
-    let ip = if player_host.is_empty() {
+/// this host as the player sees it (`towards`), or, with no player set yet
+/// or none whose name gave an address, the likeliest of this host's own
+/// addresses (a home network's 192.168 range first, then 10, then 172.16,
+/// then whatever the default route has).
+fn page_url(towards: Option<std::net::IpAddr>, page_port: u16) -> String {
+    let ip = towards.or_else(|| {
         let own = intake::remote::own_addresses();
         let rank = |ip: &std::net::Ipv4Addr| match ip.octets() {
             [192, 168, ..] => 0,
@@ -1055,9 +1362,7 @@ fn page_url(player_host: &str, player_port: u16, page_port: u16) -> String {
             .min_by_key(|ip| rank(ip))
             .map(|ip| std::net::IpAddr::V4(*ip))
             .or_else(|| intake::remote::own_address_towards("192.0.2.1", 9))
-    } else {
-        intake::remote::own_address_towards(player_host, player_port)
-    };
+    });
     let ip = ip
         .map(|ip| ip.to_string())
         .unwrap_or_else(|| "localhost".to_string());
@@ -1234,7 +1539,7 @@ pub(super) fn player_page_words(url: &str, went: Option<&Result<(), String>>) ->
 /// own, so the browser is a process of ours; else the system's own way.
 /// A browser of ours is noted, so the page's Close window can close it,
 /// which a page cannot do for itself in every browser.
-pub(super) fn open_browser(app: &RemoteApp, cache: &std::path::Path, url: &str) {
+pub(super) fn open_browser(app: &RemoteApp, cache: &Path, url: &str) {
     let own = std::env::var("GLASS_BROWSER")
         .ok()
         .map(|b| b.trim().to_string())
@@ -1506,6 +1811,9 @@ pub fn remote_main(
     // The gallery's ask that stood open on the face as a session ended,
     // for the one that begins.
     let mut standing: Option<(String, u32)> = None;
+    // The session before ended at the answer of a player that had been
+    // away: this start gives it its full wait.
+    let mut full_wait = false;
     loop {
         // An upgrade is in place: the window goes, and the display starts
         // again as the new binary by becoming it, in this process, whoever
@@ -1551,7 +1859,7 @@ pub fn remote_main(
         let generation = app.generation();
         let Some((_, player)) = config.player().map(|(id, p)| (id.to_string(), p.clone())) else {
             let url = page_port
-                .map(|port| page_url("", 0, port))
+                .map(|port| page_url(None, port))
                 .unwrap_or_else(|| "the settings page".to_string());
             // Nothing of an earlier player's session stays on the page.
             app.set_status(|s| {
@@ -1606,27 +1914,87 @@ pub fn remote_main(
                 player.name.clone()
             };
             s.host = player.host.clone();
+            // An absence is a session's own word: none stands over a start.
+            s.away_since = 0;
+            s.kept_at = 0;
         });
+        // What was kept of this player, looked at before it is asked: a
+        // start that can begin from it gives the player less time to
+        // answer, and asks on beside the picture.
+        let kept = {
+            let home = home_of(&cache_dir, &player.host);
+            let named = Beacon {
+                manager_port: player.manager_port,
+                ..Beacon::named(&player.host)
+            };
+            let ledger = Sync::new(&home, &named.manager_url(), &named.player_url());
+            let (theme, version) = ledger.kept();
+            kept_start(
+                face.is_some(),
+                config.face,
+                ledger.face_owner(),
+                Kept::load(&home),
+                theme,
+                intake::remote::kept_theme_text(&home).is_some(),
+            )
+            .map(|word| (word, theme.to_string(), version.to_string()))
+        };
+        // This remote's address towards the player, for its page's link:
+        // looked up beside the ask, since the look-up of a name nothing
+        // answers for takes as long as the system's resolver likes.
+        let towards = {
+            let (host, port) = (player.host.clone(), player.manager_port);
+            intake::remote::Held::begin(move || intake::remote::own_address_towards(&host, port))
+        };
         let asked = {
             let (host, port) = (player.host.clone(), player.manager_port);
+            // The full wait is for the one start after the player answered.
+            let full = std::mem::take(&mut full_wait);
+            let wait = if kept.is_some() && !full {
+                KEPT_START_WAIT
+            } else {
+                intake::remote::MANAGER_WAIT
+            };
             attended(&mut view, &app, &mut window, move || {
-                Beacon::ask_manager(&host, port)
+                Beacon::ask_manager_within(&host, port, wait)
             })
         };
-        let (beacon, unreached) = match asked {
+        let (mut beacon, unreached) = match asked {
             Ok(answer) => answer,
             Err(Outcome::Exit(code)) => return code,
             Err(Outcome::Reload(_)) => continue,
         };
+        // The ask has had its time: the address is had by now, or the
+        // likeliest of this machine's own stands in for it.
+        let towards = towards.within(TOWARDS_WAIT).flatten();
         let page = page_port
-            .map(|port| page_url(&player.host, player.manager_port, port))
+            .map(|port| page_url(towards, port))
             .unwrap_or_default();
+        // The player does not answer and this remote has shown it before
+        // with the Glass interface: the session begins from what was kept,
+        // the player as its last word named it.
+        let from_kept = match (&unreached, kept) {
+            (Some(note), Some((word, theme, version))) => {
+                logline::say!(
+                    Info,
+                    "remotes",
+                    "the player does not answer ({note}): showing what was kept of it, and asking it again every {} seconds",
+                    RETRY.as_secs()
+                );
+                beacon = word.beacon(&player.host);
+                Some((word, theme, version))
+            }
+            _ => None,
+        };
         app.set_status(|s| {
             s.player_release = beacon.release.clone();
             s.page = page.clone();
         });
         app.set_beacon(Some(beacon.clone()));
-        if let Some(note) = unreached {
+        if let (Some(note), None) = (unreached, from_kept.as_ref()) {
+            // Said before the screen that waits, so the page says it for as
+            // long as the screen does.
+            app.set_phase(&format!("player unreached: {note}"));
             let outcome = status_screen(
                 &run,
                 &app,
@@ -1646,7 +2014,6 @@ pub fn remote_main(
                 ],
                 Some(RETRY),
             );
-            app.set_phase(&format!("player unreached: {note}"));
             match outcome {
                 Outcome::Exit(code) => return code,
                 Outcome::Reload(_) => continue,
@@ -1737,112 +2104,142 @@ pub fn remote_main(
                 )
             }
         };
-        app.set_phase("syncing");
-        let home = cache_dir.join(beacon.address().replace([':', '/'], "_"));
+        let home = home_of(&cache_dir, &beacon.address());
         let player_http = beacon.player_url();
         let sync = Sync::new(&home, &beacon.manager_url(), &player_http);
         let mut config_version = String::new();
         let mut settings_mark = None;
-        let brought = {
-            let choice = choice.clone();
-            let mut sync = sync;
-            attended(&mut view, &app, &mut window, move || {
-                let synced = sync.run_with(&choice);
-                (sync, synced)
-            })
-        };
-        let (sync, synced) = match brought {
-            Ok(answer) => answer,
-            Err(Outcome::Exit(code)) => return code,
-            Err(Outcome::Reload(_)) => continue,
-        };
-        let theme = match synced {
-            Ok(synced) => {
-                config_version = synced.version.clone();
-                settings_mark = Some(synced.mark.clone());
-                logline::say!(
-                    Info,
-                    "remotes",
-                    "synced from {}: theme {} ({} fetched, {} kept, {} failed, configuration {})",
-                    beacon.address(),
-                    synced.theme,
-                    synced.fetched,
-                    synced.kept,
-                    synced.failed.len(),
-                    synced.version
-                );
-                let failed = synced.failed.len();
-                let face_owner = synced.face_owner.clone();
-                app.set_status(|s| {
-                    s.synced = if failed == 0 {
-                        format!(
-                            "{} fetched, {} kept, configuration {}",
-                            synced.fetched, synced.kept, synced.version
-                        )
-                    } else {
-                        format!(
-                            "{} fetched, {} kept, {failed} FAILED, configuration {}",
-                            synced.fetched, synced.kept, synced.version
-                        )
-                    };
-                    s.face_owner = face_owner;
-                });
-                // The theme's assets as they stand here, for the page: what
-                // the theme names against what came.
-                let root = match &choice.local {
-                    Some(local) => local
-                        .templates
-                        .parent()
-                        .map(|p| p.to_path_buf())
-                        .unwrap_or_else(|| home.clone()),
-                    None => home.clone(),
-                };
-                let meters = std::fs::read_to_string(
-                    root.join("templates")
-                        .join(&synced.theme)
-                        .join("meters.txt"),
-                )
-                .unwrap_or_default();
-                let report = intake::support::assets_report(
-                    &synced.theme,
-                    &meters,
-                    &synced.offered,
-                    &synced.failed,
-                    |relative| root.join(relative).is_file(),
-                );
-                app.set_assets(Some(home.clone()), Some(report));
-                synced.theme
-            }
-            Err(err) => {
-                logline::say!(Warn, "remotes", "sync from {}: {err}", beacon.address());
-                if !home.join("config/meter.txt").is_file() {
-                    let outcome = status_screen(
-                        &run,
-                        &app,
-                        &mut window,
-                        &mut view,
-                        &[
-                            format!("Glass Remote: {}", beacon.name),
-                            String::new(),
-                            "The player's theme could not be brought over.".to_string(),
-                            err.chars().take(90).collect(),
-                            "Trying again in a moment.".to_string(),
-                        ],
-                        Some(RETRY),
+        // The player's word as kept at this start, for its language.
+        let mut kept_word: Option<(std::path::PathBuf, Kept)> = None;
+        let (sync, theme) = if let Some((word, theme, version)) = from_kept.as_ref() {
+            // Nothing is brought and nothing asked: the theme, the look and
+            // the configuration are the ones the last sync left here.
+            app.set_phase("the player is away: showing what was kept");
+            config_version = version.clone();
+            let (owner, at) = (sync.face_owner().to_string(), word.at);
+            app.set_status(|s| {
+                s.synced = "kept from before: the player does not answer".to_string();
+                s.face_owner = owner;
+                s.kept_at = at;
+            });
+            app.set_assets(Some(home.clone()), None);
+            (sync, theme.clone())
+        } else {
+            app.set_phase("syncing");
+            let brought = {
+                let choice = choice.clone();
+                let mut sync = sync;
+                attended(&mut view, &app, &mut window, move || {
+                    let synced = sync.run_with(&choice);
+                    (sync, synced)
+                })
+            };
+            let (sync, synced) = match brought {
+                Ok(answer) => answer,
+                Err(Outcome::Exit(code)) => return code,
+                Err(Outcome::Reload(_)) => continue,
+            };
+            let theme = match synced {
+                Ok(synced) => {
+                    config_version = synced.version.clone();
+                    settings_mark = Some(synced.mark.clone());
+                    logline::say!(
+                        Info,
+                        "remotes",
+                        "synced from {}: theme {} ({} fetched, {} kept, {} failed, configuration {})",
+                        beacon.address(),
+                        synced.theme,
+                        synced.fetched,
+                        synced.kept,
+                        synced.failed.len(),
+                        synced.version
                     );
-                    app.set_phase(&format!("sync failed: {err}"));
-                    match outcome {
-                        Outcome::Exit(code) => return code,
-                        Outcome::Reload(_) => continue,
+                    let failed = synced.failed.len();
+                    let face_owner = synced.face_owner.clone();
+                    app.set_status(|s| {
+                        s.synced = if failed == 0 {
+                            format!(
+                                "{} fetched, {} kept, configuration {}",
+                                synced.fetched, synced.kept, synced.version
+                            )
+                        } else {
+                            format!(
+                                "{} fetched, {} kept, {failed} FAILED, configuration {}",
+                                synced.fetched, synced.kept, synced.version
+                            )
+                        };
+                        s.face_owner = face_owner;
+                    });
+                    // The theme's assets as they stand here, for the page: what
+                    // the theme names against what came.
+                    let root = match &choice.local {
+                        Some(local) => local
+                            .templates
+                            .parent()
+                            .map(|p| p.to_path_buf())
+                            .unwrap_or_else(|| home.clone()),
+                        None => home.clone(),
+                    };
+                    let meters = std::fs::read_to_string(
+                        root.join("templates")
+                            .join(&synced.theme)
+                            .join("meters.txt"),
+                    )
+                    .unwrap_or_default();
+                    let report = intake::support::assets_report(
+                        &synced.theme,
+                        &meters,
+                        &synced.offered,
+                        &synced.failed,
+                        |relative| root.join(relative).is_file(),
+                    );
+                    app.set_assets(Some(home.clone()), Some(report));
+                    // The player's word, kept beside what was brought for a
+                    // start while it cannot be reached. Its language as heard
+                    // before stands until the channel says it anew.
+                    let language = Kept::load(&home)
+                        .map(|before| before.language)
+                        .unwrap_or_default();
+                    let word = Kept::of(&beacon, &language, super::now_secs());
+                    if let Err(why) = word.save(&home) {
+                        logline::say!(Warn, "remotes", "the player's word is not kept: {why}");
                     }
+                    kept_word = Some((home.clone(), word));
+                    synced.theme
                 }
-                logline::say!(Warn, "remotes", "showing what was brought before");
-                app.set_status(|s| {
-                    s.synced = format!("kept from before; the last sync failed: {err}")
-                });
-                app.set_assets(Some(home.clone()), None);
-                choice.theme.clone().unwrap_or_default()
-            }
+                Err(err) => {
+                    logline::say!(Warn, "remotes", "sync from {}: {err}", beacon.address());
+                    if !home.join("config/meter.txt").is_file() {
+                        // Said before the screen that waits, as above.
+                        app.set_phase(&format!("sync failed: {err}"));
+                        let outcome = status_screen(
+                            &run,
+                            &app,
+                            &mut window,
+                            &mut view,
+                            &[
+                                format!("Glass Remote: {}", beacon.name),
+                                String::new(),
+                                "The player's theme could not be brought over.".to_string(),
+                                err.chars().take(90).collect(),
+                                "Trying again in a moment.".to_string(),
+                            ],
+                            Some(RETRY),
+                        );
+                        match outcome {
+                            Outcome::Exit(code) => return code,
+                            Outcome::Reload(_) => continue,
+                        }
+                    }
+                    logline::say!(Warn, "remotes", "showing what was brought before");
+                    app.set_status(|s| {
+                        s.synced = format!("kept from before; the last sync failed: {err}")
+                    });
+                    app.set_assets(Some(home.clone()), None);
+                    choice.theme.clone().unwrap_or_default()
+                }
+            };
+            (sync, theme)
         };
         for line in sync.log() {
             logline::say!(Info, "remotes", "{line}");
@@ -1923,7 +2320,37 @@ pub fn remote_main(
                     changes: Arc::new(AtomicU64::new(0)),
                     asking: Arc::new(AtomicBool::new(false)),
                 }),
+            // A session begun from what was kept: the player's manager is
+            // asked beside it, and its first answer starts the session
+            // again, when the normal start brings what the player has now.
+            away_run: from_kept.as_ref().map(|(word, _, _)| {
+                let stop = Arc::new(AtomicBool::new(false));
+                let answered = Arc::new(AtomicBool::new(false));
+                let (host, port) = (player.host.clone(), player.manager_port);
+                let said = answered.clone();
+                watch_for_player(
+                    move || Beacon::ask_manager(&host, port).1.is_none(),
+                    RETRY,
+                    stop.clone(),
+                    move || said.store(true, Ordering::Release),
+                );
+                AwayRun {
+                    stop,
+                    answered,
+                    language: word.language.clone(),
+                }
+            }),
+            link: LinkWatch::default(),
+            away_said: false,
+            kept: kept_word,
         };
+        // The page's words on an absence are a session's own: the ones of
+        // the session before are let go.
+        let kept_at = from_kept.as_ref().map_or(0, |(word, _, _)| word.at);
+        app.set_status(|s| {
+            s.away_since = 0;
+            s.kept_at = kept_at;
+        });
         if let ThemeChoice::Own { meter, .. } | ThemeChoice::Local { meter, .. } = &player.theme {
             logline::say!(
                 Info,
@@ -1963,6 +2390,9 @@ pub fn remote_main(
             Outcome::Exit(code) => return code,
             Outcome::Reload(why) => {
                 standing = remote.gallery_standing();
+                // A player that answered the watch is given its full wait
+                // at the start that follows, slow as it may be to answer.
+                full_wait = remote.player_answered();
                 logline::say!(Info, "remotes", "around again ({why})");
                 app.set_phase(&format!("starting again: {why}"));
                 continue;
@@ -2004,6 +2434,358 @@ mod player_page_tests {
             player_page_words(url, Some(&Err("no xdg-open".to_string())))
                 .ends_with(" · the last press could not open it: no xdg-open")
         );
+    }
+}
+
+#[cfg(test)]
+mod away_tests {
+    use super::{
+        home_of, kept_start, watch_for_player, FaceShown, Kept, LinkWatch, AWAY_AFTER, KEPT_WORD,
+    };
+    use intake::remote::Beacon;
+    use std::path::Path;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("glass-away-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// The word of a player as its manager answers for it.
+    fn word() -> Kept {
+        let beacon = Beacon {
+            name: "Living room".into(),
+            host: "player.local".into(),
+            frames_port: 5580,
+            channel_port: 5581,
+            manager_port: 5582,
+            player_port: 3000,
+            release: "0.11.90".into(),
+            ..Default::default()
+        };
+        Kept::of(&beacon, "de", 1_797_000_000)
+    }
+
+    #[test]
+    fn the_players_word_is_kept_whole_and_read_back_as_the_player_it_named() {
+        let home = scratch("word");
+        assert_eq!(Kept::load(&home), None, "a player never shown left none");
+        let kept = word();
+        kept.save(&home).unwrap();
+        assert_eq!(Kept::load(&home), Some(kept.clone()));
+        assert!(
+            !home.join(format!("{KEPT_WORD}.part")).exists(),
+            "written beside and moved in: nothing is left beside it"
+        );
+        // The player it names, at the address the settings give now.
+        let beacon = kept.beacon("192.168.1.20");
+        assert_eq!(beacon.name, "Living room");
+        assert_eq!(beacon.address(), "192.168.1.20");
+        assert_eq!(
+            (
+                beacon.frames_port,
+                beacon.channel_port,
+                beacon.manager_port,
+                beacon.player_port
+            ),
+            (5580, 5581, 5582, 3000)
+        );
+        assert_eq!(beacon.release, "0.11.90");
+        assert_eq!(beacon.manager_url(), "http://192.168.1.20:5582");
+        // A player that gave no name is named by its address, as one that
+        // answers is.
+        let unnamed = Kept {
+            name: String::new(),
+            ..kept.clone()
+        };
+        assert_eq!(unnamed.beacon("player.local").name, "player.local");
+        // A later word takes the earlier one's place whole.
+        let later = Kept {
+            language: "fr".into(),
+            at: 1_797_000_600,
+            ..kept
+        };
+        later.save(&home).unwrap();
+        assert_eq!(Kept::load(&home), Some(later));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_word_cut_short_or_without_its_ports_is_no_word_to_start_from() {
+        let home = scratch("cut");
+        let whole = serde_json::to_string_pretty(&word()).unwrap();
+        // Cut anywhere: never a word.
+        for at in [0, 1, whole.len() / 3, whole.len() / 2, whole.len() - 1] {
+            std::fs::write(home.join(KEPT_WORD), &whole[..at]).unwrap();
+            assert_eq!(Kept::load(&home), None, "cut at {at}");
+        }
+        std::fs::write(home.join(KEPT_WORD), &whole).unwrap();
+        assert_eq!(Kept::load(&home), Some(word()));
+        // Not a word at all, and one whose ports are not all there.
+        for text in [
+            "[]",
+            "{}",
+            "not json",
+            r#"{"name":"x","frames_port":5580,"channel_port":5581,"manager_port":5582}"#,
+            r#"{"name":"x","frames_port":0,"channel_port":5581,"manager_port":5582,"player_port":3000}"#,
+        ] {
+            std::fs::write(home.join(KEPT_WORD), text).unwrap();
+            assert_eq!(Kept::load(&home), None, "{text}");
+        }
+        // A word of an earlier release that kept less still reads: what it
+        // did not say is empty.
+        std::fs::write(
+            home.join(KEPT_WORD),
+            r#"{"frames_port":5580,"channel_port":5581,"manager_port":5582,"player_port":3000}"#,
+        )
+        .unwrap();
+        let bare = Kept::load(&home).expect("its ports are a word");
+        assert_eq!(
+            (bare.name.as_str(), bare.language.as_str(), bare.at),
+            ("", "", 0)
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn each_player_has_a_folder_of_its_own_named_by_its_address_as_set() {
+        let cache = Path::new("/cache");
+        assert_eq!(
+            home_of(cache, "player.local"),
+            Path::new("/cache/player.local")
+        );
+        assert_eq!(
+            home_of(cache, "192.168.1.20"),
+            Path::new("/cache/192.168.1.20")
+        );
+        assert_eq!(home_of(cache, "fe80::1"), Path::new("/cache/fe80__1"));
+        assert_eq!(home_of(cache, "a/b"), Path::new("/cache/a_b"));
+        assert_ne!(
+            home_of(cache, "player.local"),
+            home_of(cache, "another.local"),
+            "another player chosen starts from its own folder, or from none"
+        );
+    }
+
+    #[test]
+    fn a_start_begins_from_what_was_kept_only_where_all_of_it_is_here_and_the_face_is_shown() {
+        let all = |built, face, owner, kept, theme, text| {
+            kept_start(built, face, owner, kept, theme, text).is_some()
+        };
+        let theme = "1280x400_gold";
+        // The player's own screen shows the Glass interface, and this
+        // remote follows it; or this remote shows it always.
+        assert!(all(
+            true,
+            FaceShown::Follow,
+            "glass-evo",
+            Some(word()),
+            theme,
+            true
+        ));
+        assert!(all(
+            true,
+            FaceShown::Always,
+            "kiosk",
+            Some(word()),
+            theme,
+            true
+        ));
+        assert!(all(true, FaceShown::Always, "", Some(word()), theme, true));
+        assert_eq!(
+            kept_start(
+                true,
+                FaceShown::Follow,
+                "glass-evo",
+                Some(word()),
+                theme,
+                true
+            ),
+            Some(word()),
+            "with the word that was kept"
+        );
+        // A display that carries no Glass interface has no screen of its
+        // own: the status screen, as ever.
+        assert!(!all(
+            false,
+            FaceShown::Always,
+            "glass-evo",
+            Some(word()),
+            theme,
+            true
+        ));
+        // One that carries it and does not show it: the same.
+        assert!(!all(
+            true,
+            FaceShown::Off,
+            "glass-evo",
+            Some(word()),
+            theme,
+            true
+        ));
+        assert!(!all(
+            true,
+            FaceShown::Follow,
+            "kiosk",
+            Some(word()),
+            theme,
+            true
+        ));
+        assert!(
+            !all(true, FaceShown::Follow, "", Some(word()), theme, true),
+            "a player that never said whose its screen is"
+        );
+        // A player never shown: no word, no theme in the ledger.
+        assert!(!all(true, FaceShown::Always, "glass-evo", None, "", false));
+        // Any one part missing: the word, the ledger's theme, the text of
+        // the theme the kept configuration names.
+        assert!(!all(
+            true,
+            FaceShown::Always,
+            "glass-evo",
+            None,
+            theme,
+            true
+        ));
+        assert!(!all(
+            true,
+            FaceShown::Always,
+            "glass-evo",
+            Some(word()),
+            "",
+            true
+        ));
+        assert!(!all(
+            true,
+            FaceShown::Always,
+            "glass-evo",
+            Some(word()),
+            theme,
+            false
+        ));
+    }
+
+    #[test]
+    fn the_watch_asks_at_once_then_at_its_rest_and_ends_at_the_first_answer() {
+        let asks = Arc::new(AtomicUsize::new(0));
+        let first_ask_after = Arc::new(std::sync::Mutex::new(None));
+        let answered = Arc::new(AtomicUsize::new(0));
+        let rest = Duration::from_millis(120);
+        let began = Instant::now();
+        let watch = {
+            let (asks, first, answered) = (asks.clone(), first_ask_after.clone(), answered.clone());
+            watch_for_player(
+                move || {
+                    first.lock().unwrap().get_or_insert(began.elapsed());
+                    // The third ask is answered.
+                    asks.fetch_add(1, Ordering::AcqRel) + 1 == 3
+                },
+                rest,
+                Arc::new(AtomicBool::new(false)),
+                move || {
+                    answered.fetch_add(1, Ordering::AcqRel);
+                },
+            )
+        };
+        watch.join().unwrap();
+        let took = began.elapsed();
+        assert_eq!(asks.load(Ordering::Acquire), 3, "no ask after the answer");
+        assert_eq!(answered.load(Ordering::Acquire), 1, "said once");
+        assert!(
+            first_ask_after.lock().unwrap().unwrap() < rest,
+            "the first ask does not wait out a rest"
+        );
+        assert!(
+            took >= rest * 2,
+            "two rests lay between three asks: {took:?}"
+        );
+    }
+
+    #[test]
+    fn a_watch_that_is_stopped_ends_without_a_word() {
+        // Stopped in its rest: it ends within the rest, not at its end.
+        let stop = Arc::new(AtomicBool::new(false));
+        let asks = Arc::new(AtomicUsize::new(0));
+        let answered = Arc::new(AtomicBool::new(false));
+        let began = Instant::now();
+        let watch = {
+            let (asks, answered) = (asks.clone(), answered.clone());
+            watch_for_player(
+                move || {
+                    asks.fetch_add(1, Ordering::AcqRel);
+                    false
+                },
+                Duration::from_secs(30),
+                stop.clone(),
+                move || answered.store(true, Ordering::Release),
+            )
+        };
+        while asks.load(Ordering::Acquire) == 0 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        stop.store(true, Ordering::Release);
+        watch.join().unwrap();
+        assert!(began.elapsed() < Duration::from_secs(10));
+        assert_eq!(asks.load(Ordering::Acquire), 1);
+        assert!(!answered.load(Ordering::Acquire));
+
+        // Stopped while an ask is under way that the player then answers:
+        // the session ended another way, and the answer is dropped.
+        let stop = Arc::new(AtomicBool::new(false));
+        let answered = Arc::new(AtomicBool::new(false));
+        let watch = {
+            let (stop_in_ask, answered) = (stop.clone(), answered.clone());
+            watch_for_player(
+                move || {
+                    stop_in_ask.store(true, Ordering::Release);
+                    true
+                },
+                Duration::from_millis(10),
+                stop,
+                move || answered.store(true, Ordering::Release),
+            )
+        };
+        watch.join().unwrap();
+        assert!(!answered.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn the_face_is_told_away_once_the_link_has_been_down_for_the_grace_and_no_sooner() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let grace = AWAY_AFTER.as_millis() as u64;
+        // A link that is up from the first look is never away.
+        let mut link = LinkWatch::default();
+        assert!(!link.away(true, at(0)));
+        assert!(!link.away(true, at(grace * 3)));
+        assert_eq!(link.down_for(at(grace * 3)), Duration::ZERO);
+        // A session whose channel is not up yet in its first frames, and a
+        // player's plugin that starts again after an update (six seconds
+        // at the takes): no absence.
+        let mut link = LinkWatch::default();
+        assert!(!link.away(false, at(0)));
+        assert!(!link.away(false, at(6_000)));
+        assert!(!link.away(true, at(6_100)));
+        // Down for the grace: away, counted from the first look that found
+        // it down.
+        assert!(!link.away(false, at(10_000)));
+        assert!(!link.away(false, at(10_000 + grace - 1)));
+        assert!(link.away(false, at(10_000 + grace)));
+        assert_eq!(link.down_for(at(10_000 + grace)), AWAY_AFTER);
+        assert!(
+            link.away(false, at(10_000 + grace * 20)),
+            "for as long as it is"
+        );
+        // Back: at once no longer, and a new loss counts anew.
+        assert!(!link.away(true, at(300_000)));
+        assert_eq!(link.down_for(at(300_000)), Duration::ZERO);
+        assert!(!link.away(false, at(300_100)));
+        assert!(!link.away(false, at(300_100 + grace - 1)));
+        assert!(link.away(false, at(300_100 + grace)));
     }
 }
 

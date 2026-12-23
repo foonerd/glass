@@ -967,6 +967,7 @@ mod tests {
             standby: false,
             themes: None,
             queue_position: None,
+            away: false,
             levels: Levels {
                 left: 50.0,
                 right: 0.0,
@@ -1305,6 +1306,7 @@ mod analyser_tests {
             standby: false,
             themes: None,
             queue_position: None,
+            away: false,
             levels: Levels::default(),
             bins: Bins {
                 values: Vec::new(),
@@ -1391,6 +1393,7 @@ mod analyser_tests {
             standby: false,
             themes: None,
             queue_position: None,
+            away: false,
             levels: Levels::default(),
             bins: Bins {
                 values: Vec::new(),
@@ -1467,6 +1470,7 @@ mod analyser_tests {
             standby: false,
             themes: None,
             queue_position: None,
+            away: false,
             levels: Levels::default(),
             bins: Bins {
                 values: Vec::new(),
@@ -1530,6 +1534,7 @@ mod analyser_tests {
                 standby: false,
                 themes: None,
                 queue_position: None,
+                away: false,
                 levels: Levels::default(),
                 bins: Bins {
                     values: Vec::new(),
@@ -1615,6 +1620,7 @@ mod analyser_tests {
             standby: false,
             themes: None,
             queue_position: None,
+            away: false,
             levels: Levels::default(),
             bins: Bins {
                 values: Vec::new(),

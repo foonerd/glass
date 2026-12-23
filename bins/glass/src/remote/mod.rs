@@ -107,6 +107,16 @@ pub struct Status {
     pub folder: String,
     /// When that was, in seconds since 1970.
     pub folder_at: u64,
+    /// Since when the player has not answered this session, in seconds
+    /// since 1970, once its face is told that the player is away: the
+    /// moment its channel was first found down, or the session's start
+    /// where it began from what was kept. 0 while the player is reached,
+    /// and before a session began.
+    pub away_since: u64,
+    /// In a session begun from what was kept of a player that did not
+    /// answer: when the sync that left it here ended, in seconds since
+    /// 1970. 0 in every other session.
+    pub kept_at: u64,
 }
 
 /// Who reads the themes folder of this machine, which says whether the

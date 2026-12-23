@@ -241,21 +241,77 @@ impl Beacon {
     }
 }
 
+/// How long a player's manager is given to say its ports and its name.
+pub const MANAGER_WAIT: Duration = Duration::from_secs(5);
+/// What an ask is given beyond its limit before it is given up from
+/// outside: the ask's own word on what went wrong, the more telling one,
+/// comes first where the look-up of the name was not what took the time.
+const ASK_GRACE: Duration = Duration::from_millis(250);
+
+/// Work begun on a thread of its own, its result waited for no longer than
+/// the one who asked can afford. For a step whose way holds a wait that no
+/// limit of the step's own covers: the system's look-up of a name goes on
+/// for as long as its resolver likes, many seconds for a name nothing
+/// answers for. Work that outlasts the wait ends by itself, its result
+/// dropped.
+pub struct Held<T>(std::sync::mpsc::Receiver<T>);
+
+impl<T: Send + 'static> Held<T> {
+    pub fn begin(work: impl FnOnce() -> T + Send + 'static) -> Self {
+        let (done, result) = std::sync::mpsc::channel();
+        // A thread that cannot be started leaves the sender dropped: the
+        // wait then ends at once with nothing, as for work that never ends.
+        let _ = std::thread::Builder::new()
+            .name("glass-held".to_string())
+            .spawn(move || {
+                let _ = done.send(work());
+            });
+        Self(result)
+    }
+
+    /// The result, where it comes within `limit`.
+    pub fn within(self, limit: Duration) -> Option<T> {
+        self.0.recv_timeout(limit).ok()
+    }
+}
+
 impl Beacon {
     /// A player named by hand, its ports asked of its manager: what
     /// `/api/remote/status` says, or the defaults when it does not answer.
     pub fn ask_manager(host: &str, manager_port: u16) -> (Self, Option<String>) {
+        Self::ask_manager_within(host, manager_port, MANAGER_WAIT)
+    }
+
+    /// The same, the answer waited for no longer than `limit`: a start that
+    /// has something of its own to show meanwhile waits less, and goes on
+    /// asking beside what it shows. The limit holds for the whole ask, the
+    /// look-up of the player's name included.
+    pub fn ask_manager_within(
+        host: &str,
+        manager_port: u16,
+        limit: Duration,
+    ) -> (Self, Option<String>) {
         let url = format!("http://{host}:{manager_port}/api/remote/status");
-        let agent = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(5)))
-            .build()
-            .new_agent();
-        let answer = agent
-            .get(&url)
-            .call()
-            .map_err(|e| e.to_string())
-            .and_then(|mut r| r.body_mut().read_to_string().map_err(|e| e.to_string()))
-            .and_then(|text| serde_json::from_str::<Value>(&text).map_err(|e| e.to_string()));
+        let asked = url.clone();
+        let answer = Held::begin(move || {
+            let agent = ureq::Agent::config_builder()
+                .timeout_global(Some(limit))
+                .build()
+                .new_agent();
+            agent
+                .get(&asked)
+                .call()
+                .map_err(|e| e.to_string())
+                .and_then(|mut r| r.body_mut().read_to_string().map_err(|e| e.to_string()))
+                .and_then(|text| serde_json::from_str::<Value>(&text).map_err(|e| e.to_string()))
+        })
+        .within(limit + ASK_GRACE)
+        .unwrap_or_else(|| {
+            Err(format!(
+                "no answer within {:.0} s, the look-up of the name included",
+                limit.as_secs_f32()
+            ))
+        });
         match answer {
             Ok(value) => (Self::from_status(&value, host, manager_port), None),
             Err(err) => (
@@ -464,6 +520,19 @@ pub struct Synced {
     pub mark: String,
 }
 
+/// The text of the theme the configuration kept in `home` names, where it
+/// is there to be read: what a display started from that configuration
+/// draws. None without the configuration, where it names no theme, and
+/// where the theme's text is not there: a sync writes the configuration
+/// before it brings the theme, so one that failed may have left the first
+/// without the second.
+pub fn kept_theme_text(home: &Path) -> Option<PathBuf> {
+    let config = home.join("config/meter.txt");
+    let text = lead::read_to_string(&config)?;
+    let meters = crate::theme_dir_from(&text, &config.to_string_lossy())?.join("meters.txt");
+    lead::is_file(&meters).then_some(meters)
+}
+
 /// What was fetched before, by path under the home, with its checksum.
 #[derive(Serialize, Deserialize, Default)]
 struct Ledger {
@@ -521,6 +590,13 @@ impl Sync {
     /// rest for a start while the player cannot be reached.
     pub fn face_owner(&self) -> &str {
         &self.ledger.face_owner
+    }
+
+    /// The theme the last sync brought and the player's configuration
+    /// version it was brought at, as kept; both empty where no sync ever
+    /// ended well for this player.
+    pub fn kept(&self) -> (&str, &str) {
+        (&self.ledger.theme, &self.ledger.version)
     }
 
     /// The look a face on this display draws in, where a face reads its
@@ -1286,6 +1362,132 @@ mod tests {
         assert!(note.is_some(), "a manager that does not answer is said");
         assert_eq!(unreachable.frames_port, DEFAULT_FRAMES_PORT);
         assert_eq!(unreachable.manager_port, 1);
+    }
+
+    #[test]
+    fn a_manager_that_takes_the_ask_and_says_nothing_is_waited_for_no_longer_than_the_limit() {
+        // The port is open and the ask is taken, as on a player whose
+        // plugin hangs: nothing ever comes back.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (done, held) = std::sync::mpsc::channel::<()>();
+        let silent = thread::spawn(move || {
+            let taken = listener.accept();
+            let _ = held.recv_timeout(Duration::from_secs(20));
+            drop(taken);
+        });
+        let limit = Duration::from_millis(300);
+        let asked = Instant::now();
+        let (beacon, note) = Beacon::ask_manager_within("127.0.0.1", port, limit);
+        let took = asked.elapsed();
+        assert!(note.is_some(), "no answer within the limit is said");
+        assert!(took >= limit, "the limit is waited out: {took:?}");
+        assert!(
+            took < MANAGER_WAIT,
+            "and not the full wait of an ask without one: {took:?}"
+        );
+        assert_eq!(beacon.manager_port, port);
+        assert_eq!(beacon.address(), "127.0.0.1");
+        let _ = done.send(());
+        silent.join().unwrap();
+    }
+
+    #[test]
+    fn work_that_outlasts_its_wait_is_given_up_and_ends_by_itself() {
+        // Work that ends in time gives its result.
+        assert_eq!(
+            Held::begin(|| 7).within(Duration::from_secs(5)),
+            Some(7),
+            "a result that comes within the wait is had"
+        );
+        // Work that takes longer than the one who asked can afford, as the
+        // look-up of a name nothing answers for: the wait ends at its
+        // limit with nothing, and the work goes on to its own end.
+        let (go, held) = std::sync::mpsc::channel::<()>();
+        let (ended, end) = std::sync::mpsc::channel::<()>();
+        let limit = Duration::from_millis(200);
+        let asked = Instant::now();
+        let slow = Held::begin(move || {
+            let _ = held.recv_timeout(Duration::from_secs(20));
+            let _ = ended.send(());
+            7
+        });
+        assert_eq!(slow.within(limit), None, "nothing within the wait");
+        let took = asked.elapsed();
+        assert!(took >= limit, "the wait is waited out: {took:?}");
+        assert!(
+            took < Duration::from_secs(5),
+            "and no longer, whatever the work still does: {took:?}"
+        );
+        let _ = go.send(());
+        assert!(
+            end.recv_timeout(Duration::from_secs(5)).is_ok(),
+            "the work ended by itself, its result dropped"
+        );
+    }
+
+    #[test]
+    fn the_theme_a_kept_configuration_names_is_there_only_with_its_text() {
+        let home = std::env::temp_dir().join(format!("glass-kept-theme-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join("config")).unwrap();
+        // No configuration yet: a player never shown.
+        assert_eq!(kept_theme_text(&home), None);
+        // A configuration, as a sync writes it before it brings the theme:
+        // the theme's text is not here yet, nor after a sync that failed.
+        let templates = home.join("templates");
+        let config = |theme: &str| {
+            rewrite_config(
+                "[current]\nmeter = random\n",
+                &[
+                    ("base.folder", &templates.to_string_lossy()),
+                    ("meter.folder", theme),
+                ],
+            )
+        };
+        std::fs::write(home.join("config/meter.txt"), config("1280x400_gold")).unwrap();
+        assert_eq!(kept_theme_text(&home), None, "the theme did not come");
+        // The theme's folder alone is not its text.
+        std::fs::create_dir_all(templates.join("1280x400_gold")).unwrap();
+        assert_eq!(kept_theme_text(&home), None);
+        let text = templates.join("1280x400_gold/meters.txt");
+        std::fs::write(&text, "[gold]\nmeter.type = linear\n").unwrap();
+        assert_eq!(kept_theme_text(&home), Some(text));
+        // A later sync wrote the configuration for another theme and did
+        // not get it: what the configuration names now is not here.
+        std::fs::write(home.join("config/meter.txt"), config("1280x400_blue")).unwrap();
+        assert_eq!(kept_theme_text(&home), None);
+        // A configuration that names no theme is none to start from.
+        std::fs::write(home.join("config/meter.txt"), "[current]\nmeter = random\n").unwrap();
+        assert_eq!(kept_theme_text(&home), None);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn what_a_sync_kept_is_read_back_and_a_player_never_synced_kept_nothing() {
+        let home = std::env::temp_dir().join(format!("glass-kept-ledger-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let never = Sync::new(&home, "http://127.0.0.1:9", "http://127.0.0.1:9");
+        assert_eq!(never.kept(), ("", ""));
+        assert_eq!(never.face_owner(), "");
+        std::fs::write(
+            home.join(".sync.json"),
+            r#"{"version":"c41","theme":"1280x400_gold","files":{},"face_owner":"glass-evo"}"#,
+        )
+        .unwrap();
+        let kept = Sync::new(&home, "http://127.0.0.1:9", "http://127.0.0.1:9");
+        assert_eq!(kept.kept(), ("1280x400_gold", "c41"));
+        assert_eq!(kept.face_owner(), "glass-evo");
+        // A ledger cut short is no ledger: nothing was kept.
+        std::fs::write(
+            home.join(".sync.json"),
+            r#"{"version":"c41","theme":"1280x4"#,
+        )
+        .unwrap();
+        let cut = Sync::new(&home, "http://127.0.0.1:9", "http://127.0.0.1:9");
+        assert_eq!(cut.kept(), ("", ""));
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

@@ -208,6 +208,8 @@
       });
       // What this page does with the sound, for the sheet's tile, from the start.
       phTell();
+      // And that its player is away, where it is as the module comes up.
+      if (face.away) awayTell();
     });
   }
 
@@ -613,13 +615,43 @@
   // the browser would wait on it past the player's return.
   var STREAM_SILENT_PERIODS = 3;
   var STREAM_TRY_MS = 10000;
+  // A player not heard for this long is away as far as the module is told:
+  // longer than the player's plugin takes to start again after an update,
+  // which is no absence. The module then shows that nothing plays, and a
+  // face says so with its mark and offers nothing that commands the player.
+  var AWAY_AFTER_MS = 10000;
+  // The stream is lost since `since`: the moment it broke, or the last
+  // word heard on one that fell silent. The first loss stands until the
+  // player is heard again.
+  function lost(since) {
+    if (!face.lostAt) face.lostAt = since || Date.now();
+  }
+  // Whether the player is away as of `now`, and the module told at a change.
+  function awayCheck(now) {
+    var away = !!face.lostAt && now - face.lostAt >= AWAY_AFTER_MS;
+    if (away === !!face.away) return;
+    face.away = away;
+    awayTell();
+  }
+  // A line made here for the module alone, in the feed's own shape, as
+  // Play here's is: this page's word that it has no link to its player.
+  function awayTell() {
+    if (!face.ex || typeof face.ex.event !== 'function') return;
+    var line = JSON.stringify({ kind: 'away', away: !!face.away });
+    try { guarded(function () { withString(line, function (ptr, len) { face.ex.event(ptr, len); }); }); } catch (err) { /* the module is not up yet */ }
+  }
   function connect() {
     if (face.stream) return;
     var stream = new EventSource('/api/face/events');
     face.stream = stream;
     face.streamAt = Date.now();
     face.heardAt = 0;
-    var heard = function () { if (face.stream === stream) face.heardAt = Date.now(); };
+    var heard = function () {
+      if (face.stream !== stream) return;
+      face.heardAt = Date.now();
+      face.lostAt = 0;
+      awayCheck(face.heardAt);
+    };
     stream.onopen = function () {
       heard();
       // The player is there: at every opening after the page's first,
@@ -680,19 +712,22 @@
     });
     stream.onerror = function () {
       // The browser tries again by itself from here: that try is timed anew.
-      if (face.stream === stream) { face.heardAt = 0; face.streamAt = Date.now(); }
+      if (face.stream === stream) { lost(Date.now()); face.heardAt = 0; face.streamAt = Date.now(); }
       if (face.ready) say(face.t('MANAGER_FACE_WAITING'));
     };
   }
 
   // Once a second while the stream is wanted: silent too long, or a try
-  // that hangs, and the stream is let go and asked for anew.
+  // that hangs, and the stream is let go and asked for anew; and a player
+  // lost for long enough is away.
   function watchStream() {
     var stream = face.stream;
     if (!stream) return;
     var now = Date.now();
     var silent = face.heardAt && face.aliveEvery && now - face.heardAt > STREAM_SILENT_PERIODS * face.aliveEvery;
     var hangs = !face.heardAt && now - face.streamAt > STREAM_TRY_MS;
+    if (silent) lost(face.heardAt); else if (hangs) lost(face.streamAt);
+    awayCheck(now);
     if (!silent && !hangs) return;
     stream.close();
     face.stream = null;

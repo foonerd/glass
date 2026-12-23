@@ -143,7 +143,7 @@
       </div>
       <div id="own-block" class="full hidden">
         <div class="form">
-          <div><label>Theme</label><select id="own-theme"></select></div>
+          <div><label>Theme</label><select id="own-theme"></select><div class="help hidden" id="own-owed">The player does not answer: its themes are listed here once it does.</div></div>
           <div><label>Meters</label><select id="own-select"><option value="random">All, at random</option><option value="list">A list</option><option value="single">One meter</option></select></div>
           <div id="own-interval-block"><label>Change after, seconds</label><input type="number" id="own-interval" min="15" max="1000" value="60"></div>
           <div id="own-title-block"><label class="switch" style="margin-top:22px"><input type="checkbox" id="own-title"><span>Change with the title instead</span></label></div>
@@ -242,7 +242,7 @@
   'use strict';
   var $ = function (id) { return document.getElementById(id); };
   var esc = function (s) { return String(s === undefined || s === null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
-  var state = { config: null, themes: [], local: [], status: null, dirty: false, restarting: null };
+  var state = { config: null, themes: [], local: [], status: null, dirty: false, restarting: null, reached: false, themesOwed: false };
   function toast(text, kind) { var el = document.createElement('div'); el.className = 'toast' + (kind ? ' ' + kind : ''); el.textContent = text; $('toasts').appendChild(el); setTimeout(function () { el.remove(); }, kind === 'error' ? 7000 : 3500); }
   var STOPPED = 'The remote did not answer: it has stopped, or its page moved. Start it again and reload this page.';
   // An upgrade's restart: the remote becomes the new binary in its own
@@ -366,6 +366,7 @@
     return api('GET', '/api/state').then(function (s) {
       $('unreached').classList.add('hidden');
       state.config = s.config; state.status = s.status;
+      playerNow(s.status);
       state.face = s.face || null;
       $('subtitle').textContent = 'Glass ' + s.release + ' · protocol ' + s.protocol + (s.face ? ' · with ' + s.face : '');
       // The choice is there only on a display built with the Glass interface (the bundle).
@@ -656,14 +657,14 @@
     return [
       ['Showing', st.phase || ''],
       ['Player', st.player ? st.player + ' (' + st.host + (st.player_release ? ', Glass ' + st.player_release : '') + ')' : 'none'],
-      ['Channel', st.connected ? 'connected' : 'not connected'],
+      ['Channel', st.connected ? 'connected' : 'not connected' + (st.away_since ? ' · the player has not answered since ' + new Date(st.away_since * 1000).toLocaleTimeString() : '')],
       ['Frames', (st.rate ? 'drawn at ' + st.rate + ' a second · ' : '') + (st.frames_per_s ? 'received ' + st.frames_per_s.toFixed(0) + ' a second' : 'none') + (st.refused ? ' (' + st.refused + ' refused)' : '')],
       ['Theme', st.theme ? st.theme + (st.meter ? ' · ' + st.meter : '') : ''],
       ['Themes folder', st.folder ? st.folder + ' · ' + new Date(st.folder_at * 1000).toLocaleTimeString() : (state.config && state.config.themes_dir ? state.config.themes_dir + ' · not read since this remote started' : 'none named')],
       ['Spectrum bars', st.bars || 'none measured yet'],
       ['Screen', st.screen && st.screen[0] ? st.screen[0] + 'x' + st.screen[1] : ''],
       ['On the screen', onScreenWords(st)]].concat(st.window ? [['Window', st.window]] : []).concat([
-      ['Synced', st.synced || '']]).concat(state.face ? [['Glass interface', interfaceWords(st)], ['Controls', st.controls || (st.face_shown ? 'not drawn yet' : 'none: the Glass interface is not shown')], ['Theme from the gallery', state.config && state.config.theme_labels ? 'its ways offered: Player, Own, Folder' : 'its ways not offered'], ['The player\'s page', st.player_page || 'not offered']] : []).concat([
+      ['Synced', st.kept_at ? 'kept from ' + new Date(st.kept_at * 1000).toLocaleString() + ': the player does not answer, and is asked again every few seconds' : (st.synced || '')]]).concat(state.face ? [['Glass interface', interfaceWords(st)], ['Controls', st.controls || (st.face_shown ? 'not drawn yet' : 'none: the Glass interface is not shown')], ['Theme from the gallery', state.config && state.config.theme_labels ? 'its ways offered: Player, Own, Folder' : 'its ways not offered'], ['The player\'s page', st.player_page || 'not offered']] : []).concat([
       ['Play here', st.play_here ? st.play_here.state + (st.play_here.shape ? ' · ' + st.play_here.shape : '') + (st.play_here.output ? ' · ' + st.play_here.output : '') + (st.play_here.on ? ' · volume ' + st.play_here.gain : '') : ''],
       ['Language of the dates', st.language ? st.language + (state.config && state.config.language ? ' · this remote\'s own' : ' · the player\'s') : ''],
       ['The movie', st.movie || (String((state.prerequisites || {}).os || '').toLowerCase() === 'android' ? 'none: the Android app does not show the picture of a video file' : 'none')],
@@ -736,7 +737,30 @@
   function loadThemes() {
     var c = state.config; if (!c || !c.active) { state.themes = []; renderOwn(); return Promise.resolve(); }
     var local = c.themes_dir ? loadLocal(c.themes_dir) : Promise.resolve();
-    return api('GET', '/api/player/themes').then(function (d) { state.themes = d.themes || []; renderOwn(); }).catch(function (e) { state.themes = []; renderOwn(); toast('The player\'s themes could not be read: ' + e.message, 'error'); }).then(function () { return local; });
+    return loadPlayerThemes().then(function () { return local; });
+  }
+  // The player's own list. A player this remote does not reach has none to
+  // give, and the Status panel says that the player is away: an error here
+  // would say it a second time, in red, at every opening of the page. The
+  // list is owed then, which a line under it says (renderOwn), and it is
+  // asked for again the moment the player is reached (playerNow). What
+  // counts is whether the player was reached as the ask began: one begun
+  // without it fails for that reason, also where the player came back
+  // while the ask was under way, and is made again.
+  function loadPlayerThemes() {
+    var reached = state.reached;
+    return api('GET', '/api/player/themes').then(function (d) { state.themes = d.themes || []; state.themesOwed = false; renderOwn(); }).catch(function (e) {
+      state.themes = [];
+      if (!reached && state.reached) return loadPlayerThemes();
+      state.themesOwed = !reached;
+      renderOwn();
+      if (reached) toast('The player\'s themes could not be read: ' + e.message, 'error');
+    });
+  }
+  // Whether the remote has its player, as each state says it.
+  function playerNow(st) {
+    state.reached = !!(st && st.connected);
+    if (state.reached && state.themesOwed) { state.themesOwed = false; loadPlayerThemes(); }
   }
   // The themes under the folder on this machine, as the page names it.
   // `act` says the user asked for the read (the button, the way or the
@@ -789,6 +813,8 @@
     if (saved && saved.folder && !list.some(function (t) { return t.folder === saved.folder; })) options.push('<option value="' + esc(saved.folder) + '">' + esc(saved.folder) + ' (' + (list.length ? 'not in the list now' : 'the list was not read') + ')</option>');
     sel.innerHTML = options.join(''); sel.setAttribute('data-way', way);
     if (chosen && Array.prototype.some.call(sel.options, function (o) { return o.value === chosen; })) sel.value = chosen;
+    // Under the list of the player's themes, while it is owed: why it is empty.
+    $('own-owed').classList.toggle('hidden', !(state.themesOwed && way === 'own'));
     renderNames();
   }
   function showThemeBlocks() {
@@ -1018,7 +1044,7 @@
   }
   $('ph-on').onchange = function () { askPlayHere({ on: $('ph-on').checked }); };
   $('ph-gain').onchange = function () { var g = parseInt($('ph-gain').value, 10); askPlayHere({ gain: isNaN(g) ? 80 : Math.max(0, Math.min(100, g)) }); };
-  setInterval(function () { api('GET', '/api/state').then(function (s) { renderStatus(s.status); renderUpgrade(s); fillPlayHere(s.status && s.status.play_here); }).catch(function () {}); }, 2000);
+  setInterval(function () { api('GET', '/api/state').then(function (s) { renderStatus(s.status); renderUpgrade(s); fillPlayHere(s.status && s.status.play_here); playerNow(s.status); }).catch(function () {}); }, 2000);
 })();
 </script>
 </body>

@@ -53,6 +53,9 @@ const CONNECT: Duration = Duration::from_secs(3);
 const READ: Duration = Duration::from_secs(5);
 /// The route the player's Manager proxies to its sound server.
 pub const ROUTE: &str = "/anymote/listen";
+/// Why the sound is not reached for in a session that has no player
+/// behind it, as the row says it after "not reachable".
+const NO_PLAYER: &str = "the player does not answer";
 
 /// The queue between the socket and the output: the stream's own PCM
 /// frames as they came, at one shape at a time. The output takes them as
@@ -898,10 +901,19 @@ impl Run {
 
     /// Once a frame: the listener started or stopped as the switch and the
     /// player's word say, the thread's words taken, the output opened at a
-    /// new segment, the face told, the status kept.
-    pub fn tick(&mut self, app: &RemoteApp, beacon: &Beacon, source: &mut TapSource, served: bool) {
+    /// new segment, the face told, the status kept. With no `beacon` the
+    /// session has no player behind it (one begun from what was kept):
+    /// nothing is reached for, and the row says why where the switch is on.
+    pub fn tick(
+        &mut self,
+        app: &RemoteApp,
+        beacon: Option<&Beacon>,
+        source: &mut TapSource,
+        served: bool,
+    ) {
         let (on, gain) = app.play_here();
-        if on && served {
+        let served = served && beacon.is_some();
+        if let (true, true, Some(beacon)) = (on, served, beacon) {
             if self.listener.is_none() {
                 logline::say!(
                     Info,
@@ -1003,7 +1015,11 @@ impl Run {
                     }
                 );
             }
-            self.state = if on { State::OffOnPlayer } else { State::Off };
+            self.state = match (on, beacon) {
+                (false, _) => State::Off,
+                (true, Some(_)) => State::OffOnPlayer,
+                (true, None) => State::Unreachable(NO_PLAYER.to_string()),
+            };
         }
         // The face's tile wears the host's word, and its page the gain.
         let word = (on && served, gain);
@@ -1352,6 +1368,55 @@ mod tests {
         // The player is back.
         run.state = State::Waiting;
         assert!(run.changed());
+    }
+
+    #[test]
+    fn with_no_player_behind_the_session_nothing_is_reached_for_and_the_row_says_why() {
+        let dir = std::env::temp_dir().join(format!("glass-playhere-away-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let app = RemoteApp::new(
+            dir.join("config.json"),
+            dir.join("cache"),
+            crate::remote::config::RemoteConfig::default(),
+        );
+        let mut source = TapSource::away();
+        let mut run = Run::new(String::new());
+        // The switch off: off, as with a player.
+        app.set_play_here(Some(false), None);
+        run.tick(&app, None, &mut source, true);
+        assert_eq!(run.state, State::Off);
+        assert_eq!(app.status().play_here.state, "off");
+        // The switch on, and even a word that the sound is served: no
+        // player to reach for, and the row says so.
+        app.set_play_here(Some(true), None);
+        for _ in 0..3 {
+            run.tick(&app, None, &mut source, true);
+            assert!(run.listener.is_none(), "nothing is reached for");
+            assert_eq!(
+                run.state.words(),
+                "not reachable: the player does not answer"
+            );
+        }
+        let row = app.status().play_here;
+        assert!(
+            row.on,
+            "the switch stands as set, for when the player answers"
+        );
+        assert_eq!(row.state, "not reachable: the player does not answer");
+        assert_eq!(row.output, "");
+        assert!(
+            !run.changed(),
+            "said once in the journal, not at every frame"
+        );
+        // The face's tile is not lit: the sound is not played here now.
+        let input = intake::Source::poll(&mut source);
+        assert!(!input.play_here.on);
+        // The switch off again: off.
+        app.set_play_here(Some(false), None);
+        run.tick(&app, None, &mut source, true);
+        assert_eq!(run.state, State::Off);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A stand-in sound server for one listener: the upgrade taken, then
