@@ -4317,18 +4317,13 @@ Glass.prototype.getUIConfig = function () {
             C('positionFit').value = String(meterConfig.current['position.fit']).toLowerCase() === 'true' || meterConfig.current['position.type'] == 'fit';
             C('screenBackdrop').value = String(meterConfig.current['screen.backdrop']).toLowerCase() === 'blur';
             C('screenMovie').value = self.movieWanted();
-            if (meterConfig.current['position.type'] == 'center' || meterConfig.current['position.type'] == 'fit') {
-                C('positionType').value.value = 0;
-                C('positionType').value.label = 'centered';
-            } else {
-                C('positionType').value.value = 1;
-                C('positionType').value.label = 'manually';
-            }
+            // A choice's words are the page's own, in the page's language: the
+            // options carry them and pick() takes the one that stands.
+            pick('positionType', (meterConfig.current['position.type'] == 'center' || meterConfig.current['position.type'] == 'fit') ? 0 : 1);
             // The share of the theme's size and where it sits, as the Manager has them.
             var placement = self.displayPlacement();
             C('positionScale').value = placement.scale || 100;
-            C('positionPlace').value.value = placement.place;
-            C('positionPlace').value.label = placement.place.replace('-', ' ');
+            pick('positionPlace', placement.place);
             C('position_x').value = parseInt(meterConfig.current['position.x'], 10) || 0;
             minmax[1] = [C('position_x').attributes[2].min, C('position_x').attributes[3].max, C('position_x').attributes[0].placeholder];
             C('position_y').value = parseInt(meterConfig.current['position.y'], 10) || 0;
@@ -4401,12 +4396,14 @@ Glass.prototype.getUIConfig = function () {
             availMeters = '';
             if (fs.existsSync(meters_file)) {
                 var metersconfig = ini.parse(fs.readFileSync(meters_file, 'utf-8'));
-                if (String(meterConfig.current.meter).includes(',')) {
-                    C('meter').value.value = 'list';
+                // Random and List are the page's own words, in its language;
+                // a meter is shown by its name.
+                var meterNow = String(meterConfig.current.meter).includes(',') ? 'list' : meterConfig.current.meter;
+                if (meterNow === 'random' || meterNow === 'list') {
+                    pick('meter', meterNow);
                 } else {
-                    C('meter').value.value = meterConfig.current.meter;
+                    C('meter').value = { value: meterNow, label: String(meterNow).replace(upperc, function (c) { return c.toUpperCase(); }) };
                 }
-                C('meter').value.label = String(C('meter').value.value).replace(upperc, function (c) { return c.toUpperCase(); });
                 for (var section in metersconfig) {
                     availMeters += section + ', ';
                     self.configManager.pushUIConfigParam(uiconf, P('meter'), {
@@ -4425,13 +4422,7 @@ Glass.prototype.getUIConfig = function () {
                     C('randomMode').hidden = false;
                 }
                 var random_change_title = String(meterConfig.current['random.change.title'] || 'False').toLowerCase() == 'true';
-                if (random_change_title) {
-                    C('randomMode').value.value = 'titlechange';
-                    C('randomMode').value.label = 'On Title Change';
-                } else {
-                    C('randomMode').value.value = 'interval';
-                    C('randomMode').value.label = 'Interval';
-                }
+                pick('randomMode', random_change_title ? 'titlechange' : 'interval');
                 C('randomInterval').value = parseInt(meterConfig.current['random.meter.interval'], 10) || 60;
                 minmax[5] = [C('randomInterval').attributes[2].min, C('randomInterval').attributes[3].max, C('randomInterval').attributes[0].placeholder];
             }

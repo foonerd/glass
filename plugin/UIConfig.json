@@ -201,10 +201,10 @@
           "label": "TRANSLATE.GLASS.TIMEOUT",
           "attributes": [
             {
-              "placeholder": 15
+              "placeholder": 60
             },
             {
-              "maxlength": 2
+              "maxlength": 4
             },
             {
               "min": 0
@@ -213,7 +213,7 @@
               "max": 3600
             }
           ],
-          "value": 15
+          "value": 60
         },
         {
           "id": "positionFit",
@@ -242,17 +242,17 @@
           "doc": "TRANSLATE.GLASS.POSITION_TYPE_DOC",
           "label": "TRANSLATE.GLASS.POSITION_TYPE",
           "value": {
-            "value": "0",
-            "label": "centered"
+            "value": 0,
+            "label": "TRANSLATE.GLASS.POSITION_TYPE_CENTRED"
           },
           "options": [
             {
               "value": 0,
-              "label": "centered"
+              "label": "TRANSLATE.GLASS.POSITION_TYPE_CENTRED"
             },
             {
               "value": 1,
-              "label": "manually"
+              "label": "TRANSLATE.GLASS.POSITION_TYPE_MANUAL"
             }
           ]
         },
@@ -289,44 +289,44 @@
           "label": "TRANSLATE.GLASS.POSITION_PLACE",
           "value": {
             "value": "center",
-            "label": "center"
+            "label": "TRANSLATE.GLASS.MANAGER_PLACE_CENTER"
           },
           "options": [
             {
               "value": "center",
-              "label": "center"
+              "label": "TRANSLATE.GLASS.MANAGER_PLACE_CENTER"
             },
             {
               "value": "top-left",
-              "label": "top left"
+              "label": "TRANSLATE.GLASS.MANAGER_PLACE_TOP_LEFT"
             },
             {
               "value": "top",
-              "label": "top"
+              "label": "TRANSLATE.GLASS.MANAGER_PLACE_TOP"
             },
             {
               "value": "top-right",
-              "label": "top right"
+              "label": "TRANSLATE.GLASS.MANAGER_PLACE_TOP_RIGHT"
             },
             {
               "value": "left",
-              "label": "left"
+              "label": "TRANSLATE.GLASS.MANAGER_PLACE_LEFT"
             },
             {
               "value": "right",
-              "label": "right"
+              "label": "TRANSLATE.GLASS.MANAGER_PLACE_RIGHT"
             },
             {
               "value": "bottom-left",
-              "label": "bottom left"
+              "label": "TRANSLATE.GLASS.MANAGER_PLACE_BOTTOM_LEFT"
             },
             {
               "value": "bottom",
-              "label": "bottom"
+              "label": "TRANSLATE.GLASS.MANAGER_PLACE_BOTTOM"
             },
             {
               "value": "bottom-right",
-              "label": "bottom right"
+              "label": "TRANSLATE.GLASS.MANAGER_PLACE_BOTTOM_RIGHT"
             }
           ]
         },
@@ -420,7 +420,7 @@
           "label": "TRANSLATE.GLASS.DISPLAY_OUTPUT",
           "value": {
             "value": "0",
-            "label": "Display :0"
+            "label": "Display=0"
           },
           "options": [
             {
@@ -490,27 +490,10 @@
           "doc": "TRANSLATE.GLASS.ACTIVE_FOLDER_DOC",
           "label": "TRANSLATE.GLASS.ACTIVE_FOLDER",
           "value": {
-            "value": "480x320",
-            "label": "BuildIn 480x320"
+            "value": "",
+            "label": ""
           },
-          "options": [
-            {
-              "value": "320x240",
-              "label": "BuildIn 320x240"
-            },
-            {
-              "value": "480x320",
-              "label": "BuildIn 480x320"
-            },
-            {
-              "value": "800x480",
-              "label": "BuildIn 800x480"
-            },
-            {
-              "value": "1280x400",
-              "label": "BuildIn 1280x400"
-            }
-          ]
+          "options": []
         },
         {
           "id": "themeTagRules",
@@ -574,16 +557,16 @@
           "label": "TRANSLATE.GLASS.METER",
           "value": {
             "value": "random",
-            "label": "Random"
+            "label": "TRANSLATE.GLASS.METER_RANDOM"
           },
           "options": [
             {
               "value": "random",
-              "label": "Random"
+              "label": "TRANSLATE.GLASS.METER_RANDOM"
             },
             {
               "value": "list",
-              "label": "List"
+              "label": "TRANSLATE.GLASS.METER_LIST"
             }
           ]
         },
@@ -607,16 +590,16 @@
           "hidden": true,
           "value": {
             "value": "titlechange",
-            "label": "On Title Change"
+            "label": "TRANSLATE.GLASS.RANDOMMODE_TITLE"
           },
           "options": [
             {
               "value": "titlechange",
-              "label": "On Title Change"
+              "label": "TRANSLATE.GLASS.RANDOMMODE_TITLE"
             },
             {
               "value": "interval",
-              "label": "Interval"
+              "label": "TRANSLATE.GLASS.RANDOMMODE_INTERVAL"
             }
           ]
         },
@@ -654,7 +637,7 @@
           "label": "TRANSLATE.GLASS.SMOOTH_BUFFER",
           "attributes": [
             {
-              "placeholder": 8
+              "placeholder": 2
             },
             {
               "maxlength": 2
@@ -666,7 +649,7 @@
               "max": 15
             }
           ],
-          "value": 8
+          "value": 2
         },
         {
           "id": "meterGain",
@@ -801,7 +784,7 @@
           "label": "TRANSLATE.GLASS.ROTATION_FPS",
           "attributes": [
             {
-              "placeholder": "8"
+              "placeholder": "25"
             },
             {
               "maxlength": 2
@@ -813,7 +796,7 @@
               "max": 30
             }
           ],
-          "value": 8
+          "value": 25
         },
         {
           "id": "rotationSpeed",
@@ -827,7 +810,7 @@
           "label": "TRANSLATE.GLASS.ROTATION_SPEED",
           "attributes": [
             {
-              "placeholder": "1.0"
+              "placeholder": "2.0"
             },
             {
               "maxlength": 4
@@ -842,7 +825,7 @@
               "step": 0.1
             }
           ],
-          "value": 1.0
+          "value": 2.0
         },
         {
           "id": "changerSpeed",
@@ -1014,7 +997,7 @@
           "label": "TRANSLATE.GLASS.SCROLLING_SPEED_ARTIST",
           "attributes": [
             {
-              "placeholder": 40
+              "placeholder": 10
             },
             {
               "maxlength": 3
@@ -1026,7 +1009,7 @@
               "max": 200
             }
           ],
-          "value": 40
+          "value": 10
         },
         {
           "id": "scrollingSpeedTitle",
@@ -1040,7 +1023,7 @@
           "label": "TRANSLATE.GLASS.SCROLLING_SPEED_TITLE",
           "attributes": [
             {
-              "placeholder": 40
+              "placeholder": 8
             },
             {
               "maxlength": 3
@@ -1052,7 +1035,7 @@
               "max": 200
             }
           ],
-          "value": 40
+          "value": 8
         },
         {
           "id": "scrollingSpeedAlbum",
@@ -1066,7 +1049,7 @@
           "label": "TRANSLATE.GLASS.SCROLLING_SPEED_ALBUM",
           "attributes": [
             {
-              "placeholder": 40
+              "placeholder": 8
             },
             {
               "maxlength": 3
@@ -1078,7 +1061,7 @@
               "max": 200
             }
           ],
-          "value": 40
+          "value": 8
         }
       ]
     },
