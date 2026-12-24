@@ -2,6 +2,37 @@
 
 All notable changes to Glass are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.0] - 2026-12-24
+
+**Evergreen, the milestone.** Glass and glass-evo have reached full maturity, and this release gives that state its own number. The pair does what 0.11.92 did; for the milestone the settings page's own words were read whole, in every language, and set right.
+
+For a player on 0.11.82, the public release before this one, it brings everything from 0.11.83 to 0.11.92 at once. Each has its own entry below; in short:
+
+### Added
+
+- **A remote acts on its own while its player is off.** Started while the player is off, a remote shows the player's look from what it kept, with the clock and the idle screen, and the forecast the player last gave for as long as that reading holds. It follows the player the moment the player answers (0.11.90, 0.11.92).
+- **Every display says that its player is away.** A remote, and a browser view (the Face tab, Anymote), whose player has gone sets a small mark in the place of the bar's last control, lets go of the track and takes no touch but the one that wakes a dark screen, until the player is heard again (0.11.90).
+- **The forecast knows its end.** A reading reaches every display with the moment it ends, three hours after the player read it, and every display lets go of it then by its own clock, also with the player away (0.11.83, 0.11.84).
+
+### Fixed
+
+- **A remote copes with a player that goes.** A remote left running while its player is off no longer slows to one or two frames a second (0.11.85). A player that loses its power is noticed and followed on its return, and so is a remote at the player's end (0.11.86). A browser view notices it too, and the player no longer keeps without limit what it sends to a page that takes nothing (0.11.87). Play here follows a player that goes and comes back (0.11.89).
+- **The right cause when one of Volumio's own outputs is on.** With Volumio's own Play here in a browser, a Cast or Sonos speaker or a multiroom group taking the sound, the Status tab and Find a problem say so and where to turn it off, where they told the user to restart (0.11.91).
+- **The settings page speaks the page's language in every choice.** The choices of Meter Position, Place, Meter and Random Mode were English in all eleven languages; each is now in the language of the page.
+- **The settings page states what ships.** The hint in an emptied field and the default a help text states are the values a fresh install has: 60 seconds for the timeout, 2 for the smoothing, 25 frames a second and speed 2 for the turntable, 10, 8 and 8 for the scrolling speeds. They had said older values. The timeout's field takes four digits, up to its limit of 3600 seconds, where it took two.
+- **The theme list offers only themes that are there.** Four sample entries stood in the list of the settings page beside the installed themes, and choosing one was refused. They are gone.
+- **The oldest help texts say what Glass does.** The texts of the timeout, the start and stop animation, the mouse support, the active theme, "Do not delete themes", the meter, the random settings, the smoothing, the rotation and the scrolling came from the plugin's predecessor and described it. They are written again from what Glass does, in every language. "Do not delete themes" now says what an uninstall keeps and what it removes.
+- **German and French in their own letters, with one word for one thing.** The oldest French and German texts are written with their accents and umlauts. German says "Theme" and French "vumètre" throughout, and the German and French texts of the display output and the frame rate, which still carried the predecessor's meaning, say Glass's. English is in one spelling: colour, behaviour, centred.
+- **The Manager names the settings page's setting as the page shows it.** The hint under "When the player stops" on the Face tab names "Keep display active after pause/stop" in the words of the settings page, in English, German and French.
+
+### Removed
+
+- 132 texts that no page showed, from every language.
+
+### Diagnostics
+
+None new: the pair does what 0.11.92 did, whose checks, sheet rows and Troubleshooting lines stand, and the words of the settings page need none.
+
 ## [0.11.92] - 2026-12-23
 
 ### Added
