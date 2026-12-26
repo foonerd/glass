@@ -1,0 +1,107 @@
+[
+ {
+  "name": "open-meteo-reykjavik-c",
+  "source": "Open-Meteo",
+  "body": "open-meteo-reykjavik-c.json",
+  "place": {
+   "name": "Reykjavik, Capital Region, Iceland",
+   "latitude": 64.1466,
+   "longitude": -21.9426
+  },
+  "unit": "C",
+  "now_ms": 1798233515607,
+  "offset_minutes": 0,
+  "reading": "open-meteo-reykjavik-c.reading.json",
+  "url": "https://api.open-meteo.com/v1/forecast?latitude=64.1466&longitude=-21.9426&current=temperature_2m,weather_code,is_day&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&hourly=temperature_2m,weather_code,is_day&forecast_days=7&timezone=auto&temperature_unit=celsius"
+ },
+ {
+  "name": "open-meteo-kathmandu-f",
+  "source": "Open-Meteo",
+  "body": "open-meteo-kathmandu-f.json",
+  "place": {
+   "name": "Kathmandu, Bagmati Province, Nepal",
+   "latitude": 27.7172,
+   "longitude": 85.324
+  },
+  "unit": "F",
+  "now_ms": 1798233517192,
+  "offset_minutes": 345,
+  "reading": "open-meteo-kathmandu-f.reading.json",
+  "url": "https://api.open-meteo.com/v1/forecast?latitude=27.7172&longitude=85.324&current=temperature_2m,weather_code,is_day&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&hourly=temperature_2m,weather_code,is_day&forecast_days=7&timezone=auto&temperature_unit=fahrenheit"
+ },
+ {
+  "name": "open-meteo-kathmandu-f-later",
+  "source": "Open-Meteo",
+  "body": "open-meteo-kathmandu-f.json",
+  "place": {
+   "name": "Kathmandu, Bagmati Province, Nepal",
+   "latitude": 27.7172,
+   "longitude": 85.324
+  },
+  "unit": "F",
+  "now_ms": 1798251578192,
+  "offset_minutes": 345,
+  "reading": "open-meteo-kathmandu-f-later.reading.json",
+  "url": "https://api.open-meteo.com/v1/forecast?latitude=27.7172&longitude=85.324&current=temperature_2m,weather_code,is_day&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&hourly=temperature_2m,weather_code,is_day&forecast_days=7&timezone=auto&temperature_unit=fahrenheit"
+ },
+ {
+  "name": "open-meteo-adelaide-c",
+  "source": "Open-Meteo",
+  "body": "open-meteo-adelaide-c.json",
+  "place": {
+   "name": "Adelaide, South Australia, Australia",
+   "latitude": -34.9285,
+   "longitude": 138.6007
+  },
+  "unit": "C",
+  "now_ms": 1798233518776,
+  "offset_minutes": 630,
+  "reading": "open-meteo-adelaide-c.reading.json",
+  "url": "https://api.open-meteo.com/v1/forecast?latitude=-34.9285&longitude=138.6007&current=temperature_2m,weather_code,is_day&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&hourly=temperature_2m,weather_code,is_day&forecast_days=7&timezone=auto&temperature_unit=celsius"
+ },
+ {
+  "name": "met-norway-reykjavik-c",
+  "source": "MET Norway",
+  "body": "met-norway-reykjavik.json",
+  "place": {
+   "name": "Reykjavik, Capital Region, Iceland",
+   "latitude": 64.1466,
+   "longitude": -21.9426
+  },
+  "unit": "C",
+  "now_ms": 1798233520524,
+  "offset_minutes": 0,
+  "reading": "met-norway-reykjavik-c.reading.json",
+  "url": "https://api.met.no/weatherapi/locationforecast/2.0/compact?lat=64.1466&lon=-21.9426"
+ },
+ {
+  "name": "met-norway-adelaide-f",
+  "source": "MET Norway",
+  "body": "met-norway-adelaide.json",
+  "place": {
+   "name": "Adelaide, South Australia, Australia",
+   "latitude": -34.9285,
+   "longitude": 138.6007
+  },
+  "unit": "F",
+  "now_ms": 1798233522170,
+  "offset_minutes": 630,
+  "reading": "met-norway-adelaide-f.reading.json",
+  "url": "https://api.met.no/weatherapi/locationforecast/2.0/compact?lat=-34.9285&lon=138.6007"
+ },
+ {
+  "name": "met-norway-adelaide-f-later",
+  "source": "MET Norway",
+  "body": "met-norway-adelaide.json",
+  "place": {
+   "name": "Adelaide, South Australia, Australia",
+   "latitude": -34.9285,
+   "longitude": 138.6007
+  },
+  "unit": "F",
+  "now_ms": 1798258723170,
+  "offset_minutes": 630,
+  "reading": "met-norway-adelaide-f-later.reading.json",
+  "url": "https://api.met.no/weatherapi/locationforecast/2.0/compact?lat=-34.9285&lon=138.6007"
+ }
+]

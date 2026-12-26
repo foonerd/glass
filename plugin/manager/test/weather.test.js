@@ -193,8 +193,32 @@ test('a failure keeps the last reading while it is fresh, asks again sooner, and
   world.now += weather.STALE_MS + 1000;
   world.fire();
   await forecast.asking;
-  assert.deepStrictEqual(world.pushed[world.pushed.length - 1], { kind: 'weather', off: true });
+  assert.deepStrictEqual(world.pushed[world.pushed.length - 1], { kind: 'weather', off: true, place: KRAKOW.name, unit: 'C', latitude: KRAKOW.latitude, longitude: KRAKOW.longitude }, 'none to show, and the place is still set: the line says where it is');
   assert.strictEqual(forecast.state().reading, null);
+});
+
+test('every line of a player with a place set says where the place is; with no place set none does', async function () {
+  const file = scratch();
+  const { forecast, world } = keeper(file, [ANSWER, ANSWER]);
+  await forecast.start();
+  assert.deepStrictEqual(world.pushed, [{ kind: 'weather', off: true }], 'no place: the forecast is off, and the line says no more');
+  await forecast.set({ place: KRAKOW, unit: 'F' });
+  const said = world.pushed[world.pushed.length - 1];
+  assert.deepStrictEqual([said.kind, said.off, said.place, said.unit, said.latitude, said.longitude], ['weather', undefined, KRAKOW.name, 'F', 50.0614, 19.9366], 'a reading with the place beside it');
+  assert.strictEqual(said.until, said.at + weather.STALE_MS / 1000);
+  // The plugin starts again with the reading kept and fresh: said with the place at once.
+  const again = keeper(file, [ANSWER]);
+  await again.forecast.start();
+  assert.deepStrictEqual([again.world.pushed[0].latitude, again.world.pushed[0].longitude, again.world.pushed[0].high], [50.0614, 19.9366, 17.2]);
+  // And with the reading kept gone stale: none to show, the place said all the same.
+  const stale = keeper(file, [new Error('down'), new Error('down')]);
+  stale.world.now += weather.STALE_MS + 60000;
+  await stale.forecast.start();
+  assert.deepStrictEqual(stale.world.pushed[0], { kind: 'weather', off: true, place: KRAKOW.name, unit: 'F', latitude: 50.0614, longitude: 19.9366 });
+  assert.deepStrictEqual(weather.message(null), { kind: 'weather', off: true });
+  assert.deepStrictEqual(weather.message(null, null, 'F'), { kind: 'weather', off: true });
+  await forecast.set({ place: null });
+  assert.deepStrictEqual(world.pushed[world.pushed.length - 1], { kind: 'weather', off: true }, 'turned off: no place in the line');
 });
 
 test('turned off: the place is forgotten, the timer stopped, the displays told', async function () {

@@ -3874,6 +3874,54 @@ impl Weather {
     }
 }
 
+/// Where the forecast's place is, as the plugin says beside its word on
+/// the forecast while a place is set (from Glass 0.12.1): the name it is
+/// shown under, the unit of the temperatures and the place's position. A
+/// remote whose player cannot be reached asks the forecast's sources for
+/// this place itself; a display with its player there has no use for it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ForecastPlace {
+    pub name: String,
+    /// `C` or `F`.
+    pub unit: String,
+    /// Degrees north, to four places.
+    pub latitude: f64,
+    /// Degrees east, to four places.
+    pub longitude: f64,
+}
+
+impl ForecastPlace {
+    /// The place a forecast line names, where it names one whole: a name
+    /// and a position on the globe. None for a line of a player that says
+    /// no position (one before Glass 0.12.1, or one with the forecast
+    /// off). The unit is Celsius unless the line says Fahrenheit, and the
+    /// position is kept to four places, both as the plugin keeps them.
+    pub fn of(
+        name: &str,
+        unit: &str,
+        latitude: Option<f64>,
+        longitude: Option<f64>,
+    ) -> Option<Self> {
+        let name = name.trim();
+        let (latitude, longitude) = (latitude?, longitude?);
+        let on_globe = (-90.0..=90.0).contains(&latitude) && (-180.0..=180.0).contains(&longitude);
+        if name.is_empty() || !on_globe {
+            return None;
+        }
+        let four = |degrees: f64| (degrees * 1e4).round() / 1e4;
+        Some(ForecastPlace {
+            name: name.to_string(),
+            unit: if unit.trim().eq_ignore_ascii_case("F") {
+                "F".to_string()
+            } else {
+                "C".to_string()
+            },
+            latitude: four(latitude),
+            longitude: four(longitude),
+        })
+    }
+}
+
 /// One hour of the forecast: the hour of the day, the temperature, the
 /// weather's code and whether it is day.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

@@ -190,8 +190,15 @@ function until(read) {
 // when the reading ends (`until`), so a display lets go of it by its own
 // clock at that moment: also a remote or a browser page whose player went
 // away and can no longer tell it, and one that slept while the line waited.
-function message(read) {
-  return read ? Object.assign({ kind: 'weather' }, read, { until: until(read) }) : { kind: 'weather', off: true };
+// While a place is set every line says where it is (`latitude`,
+// `longitude`), and the line that clears says the place's name and the
+// unit beside them: a remote whose player goes away asks the same sources
+// for that place itself, and a line that clears with no place tells it the
+// forecast is off.
+function message(read, where, degrees) {
+  const spot = where ? { latitude: where.latitude, longitude: where.longitude } : {};
+  if (read) return Object.assign({ kind: 'weather' }, read, { until: until(read) }, spot);
+  return where ? Object.assign({ kind: 'weather', off: true, place: where.name, unit: unit(degrees) }, spot) : { kind: 'weather', off: true };
 }
 
 // The keeper: the place and the unit in a file of their own, the last
@@ -273,7 +280,7 @@ class Forecast {
   start() {
     this.running = true;
     this.load();
-    this.push(message(this.current()));
+    this.push(message(this.current(), this.place, this.unit));
     if (this.place) return this.refresh();
     return Promise.resolve();
   }
@@ -351,7 +358,7 @@ class Forecast {
         self.firstError = read.source === SOURCE.name ? '' : firstError;
         if (self.firstError) self.logger.warn('weather: ' + SOURCE.name + ' did not answer (' + firstError + '); the forecast from ' + read.source);
         self.save();
-        self.push(message(read));
+        self.push(message(read, where, degrees));
         self.schedule(EVERY_MS);
       }, function (e) {
         self.asking = null;
@@ -363,7 +370,7 @@ class Forecast {
         // No network yet is no problem to report until it has lasted.
         if (wait < RETRY_MS) self.logger.info('weather: no network yet; asking again in ' + Math.round(wait / 1000) + ' s');
         else self.logger.warn('weather: no forecast: ' + self.error);
-        self.push(message(self.current()));
+        self.push(message(self.current(), where, degrees));
         self.schedule(wait);
       });
     return this.asking;

@@ -19,6 +19,7 @@ use super::config::{
 };
 use super::exit;
 use super::gallery;
+use super::own_forecast::OwnForecast;
 use super::playhere;
 use super::RemoteApp;
 use crate::{session, Outcome, Run};
@@ -152,10 +153,22 @@ fn load_forecast(home: &Path) -> Option<lead::Weather> {
 
 /// The player's word on the forecast kept in `home`: a reading whole or not
 /// at all, written beside and moved in; no reading (the player said there
-/// is none, or one that says no end) takes away the one kept before.
+/// is none, or one that says no end) takes away the one kept before. A
+/// reading this remote read itself while the player could not be reached
+/// is kept in the same file, for a later start.
 fn keep_forecast(home: &Path, reading: Option<&lead::Weather>) -> Result<(), String> {
-    let path = home.join(KEPT_FORECAST);
-    let Some(reading) = reading else {
+    let text = reading
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    keep_whole(home, KEPT_FORECAST, text)
+}
+
+/// A file of `home` kept whole or not at all: written beside and moved in,
+/// or with no text taken away.
+fn keep_whole(home: &Path, name: &str, text: Option<String>) -> Result<(), String> {
+    let path = home.join(name);
+    let Some(text) = text else {
         return match std::fs::remove_file(&path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 Err(format!("{}: {e}", path.display()))
@@ -163,10 +176,56 @@ fn keep_forecast(home: &Path, reading: Option<&lead::Weather>) -> Result<(), Str
             _ => Ok(()),
         };
     };
-    let part = home.join(format!("{KEPT_FORECAST}.part"));
-    let text = serde_json::to_string(reading).map_err(|e| e.to_string())?;
+    let part = home.join(format!("{name}.part"));
     std::fs::write(&part, text).map_err(|e| format!("{}: {e}", part.display()))?;
     std::fs::rename(&part, &path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The file the forecast's place is kept in, as the player last named it.
+const KEPT_PLACE: &str = ".forecast-place.json";
+
+/// The forecast's place as the player last named it, kept in `home`: what
+/// this remote asks the forecast's sources for itself while the player
+/// cannot be reached. None where the player named none, and where what is
+/// kept cannot be read as a place.
+fn load_place(home: &Path) -> Option<lead::ForecastPlace> {
+    let bytes = std::fs::read(home.join(KEPT_PLACE)).ok()?;
+    let kept: lead::ForecastPlace = serde_json::from_slice(&bytes).ok()?;
+    lead::ForecastPlace::of(
+        &kept.name,
+        &kept.unit,
+        Some(kept.latitude),
+        Some(kept.longitude),
+    )
+}
+
+/// The player's word on the forecast's place kept in `home`, whole or not
+/// at all; a word that names none (the forecast is off at the player, or
+/// the player is one before Glass 0.12.1) takes away the one kept before.
+fn keep_place(home: &Path, place: Option<&lead::ForecastPlace>) -> Result<(), String> {
+    let text = place
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    keep_whole(home, KEPT_PLACE, text)
+}
+
+/// Where the reading a display holds is from, for the remote's page: the
+/// source this remote read it from itself (`own`, the last reading it
+/// handed to its source, while that is the one held), `player` where the
+/// player has said its word in this session, else `kept`. Empty where no
+/// reading is held.
+fn forecast_from(
+    held: Option<&lead::Weather>,
+    own: Option<&(lead::Weather, &'static str)>,
+    heard: bool,
+) -> &'static str {
+    match (held, own) {
+        (None, _) => "",
+        (Some(held), Some((own, source))) if held == own => source,
+        _ if heard => "player",
+        _ => "kept",
+    }
 }
 
 /// What the remote's page is told of the forecast this display holds, by
@@ -412,6 +471,19 @@ pub struct RemoteSession {
     /// beside that word: a reading, or none. Nothing until the player has
     /// said its word, so what an earlier session kept stands till then.
     forecast_kept: Option<Option<lead::Weather>>,
+    /// Where the forecast's files of this player are kept.
+    forecast_home: std::path::PathBuf,
+    /// The forecast's place as the player last named it, in this session
+    /// or as kept from an earlier one; none where it named none.
+    forecast_place: Option<lead::ForecastPlace>,
+    /// This remote's own asking of the forecast's sources, while the
+    /// player cannot be reached and has named a place.
+    own_forecast: OwnForecast,
+    /// The last reading of this remote's own handed to the source, and
+    /// the forecast source that served it.
+    own_reading: Option<(lead::Weather, &'static str)>,
+    /// When the forecast was last looked after.
+    forecast_at: Instant,
 }
 
 struct ProbeRun {
@@ -510,24 +582,36 @@ impl RemoteSession {
             // holds by this remote's clock. The source lets go of it at
             // its end and says so, at once where it is over already.
             let now = super::now_secs() as i64;
+            // With the place the player named kept beside it, this remote
+            // asks the forecast's sources itself from here on
+            // (`forecast_tick`): at once where no reading holds.
+            if self.forecast_place.is_some() {
+                logline::say!(
+                    Info,
+                    "forecast",
+                    "the place the player named for the forecast is kept: this remote asks the forecast's sources itself while the player cannot be reached"
+                );
+            }
             return Ok(match &away.forecast {
                 Some(reading) => {
                     if reading.holds_at(now) {
                         logline::say!(
                             Info,
                             "forecast",
-                            "the player's last reading was kept and holds for {} more minutes: it is shown until then",
+                            "the last reading was kept and holds for {} more minutes: it is shown until then",
                             (reading.until - now).max(0) / 60
                         );
                     }
                     source.with_weather(reading.clone())
                 }
                 None => {
-                    logline::say!(
-                        Info,
-                        "forecast",
-                        "no reading of the player is kept: no forecast is shown until the player answers"
-                    );
+                    if self.forecast_place.is_none() {
+                        logline::say!(
+                            Info,
+                            "forecast",
+                            "no reading is kept and the player named no place for the forecast: none is shown until the player answers"
+                        );
+                    }
                     source
                 }
             });
@@ -770,6 +854,7 @@ impl RemoteSession {
         let now = Instant::now();
         let away = self.away_run.is_some() || self.link.away(source.channel_connected(), now);
         source.set_away(away);
+        self.forecast_tick(source, away);
         if away != self.away_said {
             self.away_said = away;
             let since = if away {
@@ -791,6 +876,57 @@ impl RemoteSession {
                 }
             }
         }
+    }
+
+    /// Once a second, the forecast looked after. The place the player
+    /// names for it is kept at each change, and a word that names none
+    /// takes the kept one away. While the player cannot be reached and has
+    /// named a place, this remote asks the forecast's sources itself as
+    /// often as the player would: what it reads is handed to the source,
+    /// which shows it as one the player said, and kept for a later start.
+    /// With the player there nothing is asked: its word is the forecast.
+    fn forecast_tick(&mut self, source: &mut TapSource, away: bool) {
+        if self.forecast_at.elapsed() < STATUS_EVERY {
+            return;
+        }
+        self.forecast_at = Instant::now();
+        if let Some(word) = source.weather_place() {
+            if self.forecast_place.as_ref() != word {
+                match keep_place(&self.forecast_home, word) {
+                    Ok(()) => logline::say!(
+                        Verbose,
+                        "forecast",
+                        "{}",
+                        if word.is_some() {
+                            "the player names the forecast's place: it is kept, for this remote to ask for itself while the player cannot be reached"
+                        } else {
+                            "the player names no place for the forecast: none is kept, and this remote asks for none itself"
+                        }
+                    ),
+                    Err(why) => {
+                        logline::say!(Warn, "forecast", "the forecast's place is not kept: {why}")
+                    }
+                }
+                self.forecast_place = word.cloned();
+            }
+        }
+        let held_at = source.weather_held().map_or(0, |reading| reading.at);
+        let wanted = self.forecast_place.as_ref().filter(|_| away);
+        self.own_forecast.want(wanted.map(|place| (place, held_at)));
+        let Some((reading, from)) = self.own_forecast.take().filter(|_| away) else {
+            return;
+        };
+        if let Err(why) = keep_forecast(&self.forecast_home, Some(&reading)) {
+            logline::say!(
+                Warn,
+                "forecast",
+                "this remote's own reading is not kept: {why}"
+            );
+        }
+        // Kept here: the keeping of the player's word finds it done.
+        self.forecast_kept = Some(Some(reading.clone()));
+        source.own_weather(reading.clone());
+        self.own_reading = Some((reading, from));
     }
 
     /// Once a second, what the page shows about the session.
@@ -894,10 +1030,19 @@ impl RemoteSession {
         }
         let (forecast, forecast_until) =
             forecast_said(source.weather_held(), super::now_secs() as i64);
+        let from = forecast_from(
+            source.weather_held(),
+            self.own_reading.as_ref(),
+            source.weather_word().is_some(),
+        );
+        let own_said = self.own_forecast.said();
         let from_kept = self.away_run.is_some();
         self.app.set_status(|s| {
             s.forecast = forecast.to_string();
             s.forecast_until = forecast_until;
+            s.forecast_from = from.to_string();
+            s.forecast_next = own_said.next_at;
+            s.forecast_problem = own_said.problem;
             s.language = language;
             s.phase = if from_kept {
                 "the player is away: showing what was kept".into()
@@ -2038,6 +2183,9 @@ pub fn remote_main(
             s.kept_at = 0;
             s.forecast = String::new();
             s.forecast_until = 0;
+            s.forecast_from = String::new();
+            s.forecast_next = 0;
+            s.forecast_problem = String::new();
         });
         // What was kept of this player, looked at before it is asked: a
         // start that can begin from it gives the player less time to
@@ -2466,6 +2614,11 @@ pub fn remote_main(
             away_said: false,
             kept: kept_word,
             forecast_kept: None,
+            forecast_place: load_place(&home),
+            forecast_home: home.clone(),
+            own_forecast: OwnForecast::start(),
+            own_reading: None,
+            forecast_at: Instant::now(),
         };
         // The page's words on an absence are a session's own: the ones of
         // the session before are let go.
@@ -2563,8 +2716,9 @@ mod player_page_tests {
 #[cfg(test)]
 mod away_tests {
     use super::{
-        forecast_said, forecast_to_keep, home_of, keep_forecast, kept_start, load_forecast,
-        watch_for_player, FaceShown, Kept, LinkWatch, AWAY_AFTER, KEPT_FORECAST, KEPT_WORD,
+        forecast_from, forecast_said, forecast_to_keep, home_of, keep_forecast, keep_place,
+        kept_start, load_forecast, load_place, watch_for_player, FaceShown, Kept, LinkWatch,
+        AWAY_AFTER, KEPT_FORECAST, KEPT_PLACE, KEPT_WORD,
     };
     use intake::remote::Beacon;
     use std::path::Path;
@@ -2636,6 +2790,72 @@ mod away_tests {
         later.save(&home).unwrap();
         assert_eq!(Kept::load(&home), Some(later));
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// The forecast's place as the player named it is kept whole beside
+    /// its word, read back as it was kept, and taken away at a word that
+    /// names none; what cannot be read as a place is none.
+    #[test]
+    fn the_forecasts_place_is_kept_whole_read_back_and_taken_away_at_the_players_word() {
+        let home = scratch("forecast-place");
+        assert_eq!(load_place(&home), None, "a player never shown left none");
+        keep_place(&home, None).expect("nothing to take away is no fault");
+        let oslo = lead::ForecastPlace::of("Oslo, Norway", "F", Some(59.9139), Some(10.7522))
+            .expect("a place");
+        keep_place(&home, Some(&oslo)).unwrap();
+        assert_eq!(load_place(&home), Some(oslo.clone()));
+        assert!(
+            !home.join(format!("{KEPT_PLACE}.part")).exists(),
+            "moved in, nothing left beside it"
+        );
+        let whole = std::fs::read(home.join(KEPT_PLACE)).unwrap();
+        for at in [0, 1, whole.len() / 2, whole.len() - 1] {
+            std::fs::write(home.join(KEPT_PLACE), &whole[..at]).unwrap();
+            assert_eq!(load_place(&home), None, "cut at {at}");
+        }
+        for text in [
+            "",
+            "null",
+            "[]",
+            r#"{"name":"","unit":"C","latitude":1,"longitude":2}"#,
+            r#"{"name":"x","unit":"C","latitude":91,"longitude":2}"#,
+        ] {
+            std::fs::write(home.join(KEPT_PLACE), text).unwrap();
+            assert_eq!(load_place(&home), None, "{text}");
+        }
+        keep_place(&home, Some(&oslo)).unwrap();
+        // The reading kept beside it is its own file: neither touches the other.
+        keep_forecast(&home, Some(&reading(1_797_010_800))).unwrap();
+        keep_place(&home, None).unwrap();
+        assert_eq!(load_place(&home), None, "the player named none");
+        assert!(!home.join(KEPT_PLACE).exists());
+        assert!(load_forecast(&home).is_some());
+        keep_place(&home, Some(&oslo)).unwrap();
+        keep_forecast(&home, None).unwrap();
+        assert_eq!(load_place(&home), Some(oslo));
+    }
+
+    /// Where the reading held is from, for the page: this remote's own
+    /// while the one it read is the one held, the player's once it has
+    /// said its word, else kept; nothing where none is held.
+    #[test]
+    fn the_page_is_told_whose_reading_is_held() {
+        let (kept, own) = (reading(1_797_010_800), reading(1_797_020_000));
+        let read = (own.clone(), "MET Norway");
+        assert_eq!(forecast_from(None, Some(&read), true), "");
+        assert_eq!(forecast_from(Some(&kept), None, false), "kept");
+        assert_eq!(forecast_from(Some(&kept), None, true), "player");
+        assert_eq!(forecast_from(Some(&own), Some(&read), false), "MET Norway");
+        assert_eq!(
+            forecast_from(Some(&own), Some(&read), true),
+            "MET Norway",
+            "the player was heard earlier in this session, then went away"
+        );
+        assert_eq!(
+            forecast_from(Some(&kept), Some(&read), true),
+            "player",
+            "the player is back and its word stands over this remote's own"
+        );
     }
 
     /// A reading as the player says it, ending at `until`.

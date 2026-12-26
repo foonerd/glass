@@ -219,6 +219,14 @@ impl Wall {
         let (offset_minutes, zone) = system_zone(epoch_ms.div_euclid(1000));
         Wall::at(epoch_ms, offset_minutes, &zone)
     }
+
+    /// The time of day at `epoch_ms` as the system has it for that moment:
+    /// what [`Wall::now`] says of now, said of another moment (an hour of
+    /// a forecast to come, on the other side of a change of the clocks).
+    pub fn local_at(epoch_ms: i64) -> Self {
+        let (offset_minutes, zone) = system_zone(epoch_ms.div_euclid(1000));
+        Wall::at(epoch_ms, offset_minutes, &zone)
+    }
 }
 
 /// The system's zone at a moment: minutes east of universal time and the

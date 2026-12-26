@@ -2275,6 +2275,9 @@ pub struct TapSource {
     weather_heard: bool,
     /// Whether the log has said that the reading held is over.
     weather_over_said: bool,
+    /// Where the forecast's place is, as the player's last word on the
+    /// forecast said; none where it named no place.
+    weather_place: Option<lead::ForecastPlace>,
     /// The player's word on the movie, as its last line said.
     movie_held: Option<lead::MovieLine>,
     /// The player's word on the picture for when nothing plays, as its last
@@ -2494,6 +2497,26 @@ impl TapSource {
         self.weather_heard.then_some(self.weather_held.as_ref())
     }
 
+    /// The player's word in this session on where the forecast's place
+    /// is, for a host that asks for itself while the player cannot be
+    /// reached: nothing until the player has said its word on the
+    /// forecast, then the place its last word named, or that it named
+    /// none (the forecast is off there, or the player is one before Glass
+    /// 0.12.1).
+    pub fn weather_place(&self) -> Option<Option<&lead::ForecastPlace>> {
+        self.weather_heard.then_some(self.weather_place.as_ref())
+    }
+
+    /// A reading the host read itself while its player cannot be reached:
+    /// handed to a face while it holds by this display's clock and let go
+    /// of at its end, as one the player said. It stands in the place of
+    /// the reading held until the player's next word on the forecast,
+    /// which stands over it.
+    pub fn own_weather(&mut self, reading: lead::Weather) {
+        self.weather_held = Some(reading);
+        self.weather_over_said = false;
+    }
+
     pub fn with_hops(mut self, hops: Box<dyn Hops>) -> Self {
         self.hops = hops;
         self
@@ -2626,6 +2649,7 @@ impl TapSource {
             weather_held: None,
             weather_heard: false,
             weather_over_said: false,
+            weather_place: None,
             movie_held: None,
             picture_held: None,
             favourite_held: None,
@@ -3324,8 +3348,9 @@ impl Source for TapSource {
                 Event::Away { away } => self.away = away,
                 Event::Showing { theme, meter } => self.showing_seen = Some((theme, meter)),
                 Event::Show { meter } => self.show_asked = Some(meter),
-                Event::Weather(weather) => {
+                Event::Weather(weather, place) => {
                     self.weather_held = weather;
+                    self.weather_place = place;
                     self.weather_heard = true;
                     self.weather_over_said = false;
                 }
@@ -3599,7 +3624,7 @@ impl Source for TapSource {
             logline::say!(
                 Info,
                 "forecast",
-                "the last reading is over (it held until {}, in seconds since 1970) and the player has said no newer one: no forecast is shown until it does",
+                "the last reading is over (it held until {}, in seconds since 1970) and no newer one has come: no forecast is shown until one does",
                 held.until
             );
         }
@@ -5092,7 +5117,7 @@ mod forecast_tests {
     }
 
     fn reading(until: i64) -> lead::Weather {
-        let Event::Weather(Some(reading)) = forecast(Some(until)) else {
+        let Event::Weather(Some(reading), _) = forecast(Some(until)) else {
             panic!("a forecast line");
         };
         reading
@@ -5176,6 +5201,64 @@ mod forecast_tests {
         source.push_event(decode_event(br#"{"kind":"weather","off":true}"#).unwrap());
         assert!(source.poll().weather.is_none(), "the player's word stands");
         assert_eq!(source.weather_word(), Some(None));
+    }
+
+    /// The player's word on where the forecast's place is: nothing until
+    /// it has said its word on the forecast, then the place its last line
+    /// named or that it named none. A reading the host read itself is
+    /// shown as one the player said, changes nothing of the place, and
+    /// gives way to the player's next word.
+    #[test]
+    fn the_place_is_the_players_word_and_a_reading_of_the_hosts_own_is_shown_until_its_next() {
+        let now = wall_s();
+        let mut source = TapSource::new(8, 1.0).without_player();
+        assert_eq!(source.weather_place(), None, "no word yet");
+        source.push_event(forecast(Some(now + 3600)));
+        source.poll();
+        assert_eq!(
+            source.weather_place(),
+            Some(None),
+            "a player that names no position"
+        );
+        let line = format!(
+            r#"{{"kind":"weather","off":true,"place":"Oslo","unit":"F","latitude":59.9139,"longitude":10.7522,"until":{}}}"#,
+            now + 3600
+        );
+        source.push_event(decode_event(line.as_bytes()).unwrap());
+        assert!(source.poll().weather.is_none(), "none to show");
+        let place = source
+            .weather_place()
+            .flatten()
+            .cloned()
+            .expect("the place still set");
+        assert_eq!(
+            (
+                place.name.as_str(),
+                place.unit.as_str(),
+                place.latitude,
+                place.longitude
+            ),
+            ("Oslo", "F", 59.9139, 10.7522)
+        );
+        // The host reads one itself: shown, held, and the place as it was.
+        source.own_weather(reading(now + 7200));
+        assert_eq!(
+            source.poll().weather.map(|shown| shown.until),
+            Some(now + 7200)
+        );
+        assert_eq!(
+            source.weather_held().map(|held| held.until),
+            Some(now + 7200)
+        );
+        assert_eq!(source.weather_place().flatten(), Some(&place));
+        // One of the host's own that is over is let go of like any other.
+        source.own_weather(reading(now - 1));
+        assert!(source.poll().weather.is_none());
+        // The player's next word stands over it: here that the forecast is off.
+        source.own_weather(reading(now + 7200));
+        source.push_event(decode_event(br#"{"kind":"weather","off":true}"#).unwrap());
+        assert!(source.poll().weather.is_none());
+        assert_eq!(source.weather_place(), Some(None), "off: no place");
     }
 }
 

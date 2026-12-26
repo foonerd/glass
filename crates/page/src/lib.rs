@@ -407,7 +407,7 @@ impl Page {
             Event::State(_) => self.last_state = Some(event.clone()),
             Event::Infinity(_) => self.last_infinity = Some(event.clone()),
             Event::Queue(_) => self.last_queue = Some(event.clone()),
-            Event::Weather(_) => self.last_weather = Some(event.clone()),
+            Event::Weather(..) => self.last_weather = Some(event.clone()),
             Event::Favourite { .. } => self.last_favourite = Some(event.clone()),
             _ => {}
         }

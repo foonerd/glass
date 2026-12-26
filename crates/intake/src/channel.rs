@@ -65,8 +65,10 @@ pub enum Event {
     /// in a browser view, carried to the screen.
     Show { meter: String },
     /// The forecast for the place the user chose, or that there is none to
-    /// show: for a face to draw.
-    Weather(Option<lead::Weather>),
+    /// show: for a face to draw. Beside it where the place is, while the
+    /// player has one set and says so (from Glass 0.12.1): for a remote
+    /// that asks for itself while its player cannot be reached.
+    Weather(Option<lead::Weather>, Option<lead::ForecastPlace>),
     /// The player's word on the movie, for a remote display.
     Movie(lead::MovieLine),
     /// The player's word on the picture for when nothing plays, while the
@@ -740,12 +742,19 @@ pub fn decode(line: &[u8]) -> Option<Event> {
             meter: text("meter"),
         }),
         // A line that says `off`, or is no forecast, clears the one held.
+        // Either kind names the place where the player has one set.
         "weather" => Some(Event::Weather(
             if value.get("off").and_then(Value::as_bool).unwrap_or(false) {
                 None
             } else {
                 serde_json::from_value(value.clone()).ok()
             },
+            lead::ForecastPlace::of(
+                &text("place"),
+                &text("unit"),
+                value.get("latitude").and_then(Value::as_f64),
+                value.get("longitude").and_then(Value::as_f64),
+            ),
         )),
         "movie" => Some(Event::Movie(lead::MovieLine {
             on: value.get("on").and_then(Value::as_bool).unwrap_or(false),
@@ -1312,8 +1321,8 @@ mod tests {
     #[test]
     fn the_forecast_is_parsed_and_off_or_a_broken_line_clears_it() {
         let line = br#"{"kind":"weather","place":"Krakow","unit":"C","now":13.6,"code":3,"day":true,"today":61,"low":8.9,"high":17.2,"rain":64,"at":1760000000}"#;
-        let Some(Event::Weather(Some(weather))) = decode(line) else {
-            panic!("a forecast line");
+        let Some(Event::Weather(Some(weather), None)) = decode(line) else {
+            panic!("a forecast line of a player that names no position");
         };
         assert_eq!(
             (
@@ -1336,19 +1345,56 @@ mod tests {
             (61, 8.9, 17.2, Some(64), 1_760_000_000)
         );
         let bare = br#"{"kind":"weather","place":"x","unit":"F","now":null,"code":0,"day":false,"today":0,"low":-4,"high":1,"rain":null,"at":1}"#;
-        let Some(Event::Weather(Some(weather))) = decode(bare) else {
+        let Some(Event::Weather(Some(weather), None)) = decode(bare) else {
             panic!("a forecast with no current values");
         };
         assert_eq!((weather.now, weather.rain, weather.low), (None, None, -4.0));
         assert_eq!(
             decode(br#"{"kind":"weather","off":true}"#),
-            Some(Event::Weather(None))
+            Some(Event::Weather(None, None))
         );
         assert_eq!(
             decode(br#"{"kind":"weather","high":"warm"}"#),
-            Some(Event::Weather(None)),
+            Some(Event::Weather(None, None)),
             "no forecast in the line: none is shown"
         );
+    }
+
+    /// A player with a place set says where it is in every forecast line,
+    /// the one that clears included; a line that names no whole position
+    /// names no place.
+    #[test]
+    fn the_forecast_line_names_the_place_where_the_player_has_one_set() {
+        let krakow = lead::ForecastPlace {
+            name: "Krakow".into(),
+            unit: "F".into(),
+            latitude: 50.0614,
+            longitude: 19.9366,
+        };
+        let line = br#"{"kind":"weather","place":"Krakow","unit":"F","now":13.6,"code":3,"day":true,"today":61,"low":8.9,"high":17.2,"at":1760000000,"until":1760010800,"latitude":50.0614,"longitude":19.9366}"#;
+        let Some(Event::Weather(Some(reading), place)) = decode(line) else {
+            panic!("a forecast line");
+        };
+        assert_eq!(reading.until, 1_760_010_800);
+        assert_eq!(place, Some(krakow.clone()));
+        assert_eq!(
+            decode(br#"{"kind":"weather","off":true,"place":"Krakow","unit":"F","latitude":50.06140001,"longitude":19.9366}"#),
+            Some(Event::Weather(None, Some(krakow))),
+            "none to show now, and the place still set: kept to four places"
+        );
+        for line in [
+            &br#"{"kind":"weather","off":true,"place":"Krakow","latitude":50.0614}"#[..],
+            br#"{"kind":"weather","off":true,"place":"","latitude":50.0614,"longitude":19.9366}"#,
+            br#"{"kind":"weather","off":true,"place":"Krakow","latitude":91,"longitude":19.9366}"#,
+            br#"{"kind":"weather","off":true,"place":"Krakow","latitude":"50","longitude":"19"}"#,
+        ] {
+            assert_eq!(decode(line), Some(Event::Weather(None, None)));
+        }
+        let celsius = br#"{"kind":"weather","off":true,"place":" Oslo ","latitude":59.9139,"longitude":10.7522}"#;
+        let Some(Event::Weather(None, Some(place))) = decode(celsius) else {
+            panic!("a place");
+        };
+        assert_eq!((place.name.as_str(), place.unit.as_str()), ("Oslo", "C"));
     }
 
     #[test]

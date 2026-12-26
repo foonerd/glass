@@ -10,6 +10,7 @@ pub mod bars;
 pub mod config;
 pub mod exit;
 pub mod gallery;
+pub mod own_forecast;
 pub mod playhere;
 pub mod run;
 pub mod signing;
@@ -121,11 +122,26 @@ pub struct Status {
     /// second by a session: `none` where no reading is held, `held` while
     /// the reading holds, `over` once its end has passed. Empty before a
     /// session said it. The reading is the player's last, heard in this
-    /// session or kept from an earlier one.
+    /// session or kept from an earlier one, or one this remote read
+    /// itself while the player could not be reached.
     pub forecast: String,
     /// The second that reading ends or ended, in seconds since 1970; 0
     /// where none is held and where the reading names no end.
     pub forecast_until: i64,
+    /// Where the reading held is from: `player` (the player's word in
+    /// this session), `kept` (kept from an earlier session), or the name
+    /// of the forecast source this remote read it from itself. Empty
+    /// where none is held.
+    pub forecast_from: String,
+    /// When this remote next asks a forecast source itself, in seconds
+    /// since 1970: set while the player cannot be reached and has named
+    /// the forecast's place; 0 while the player is there, and where it
+    /// named no place (the forecast is off there, or the player is one
+    /// before Glass 0.12.1).
+    pub forecast_next: i64,
+    /// Why this remote's last ask of its own brought no reading, or what
+    /// the first source said when the second served; empty otherwise.
+    pub forecast_problem: String,
 }
 
 /// Who reads the themes folder of this machine, which says whether the

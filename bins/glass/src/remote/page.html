@@ -653,13 +653,21 @@
       setTimeout(again, 800);
     }).catch(function (e) { toast(e.message, 'error'); $('btn-connection-check').disabled = false; });
   };
-  // The forecast while the player is away: its last reading, heard in this
-  // session or kept from an earlier one, holds by this remote's clock.
+  // The forecast while the player is away. The reading held is the
+  // player's last, heard in this session or kept from an earlier one, or
+  // one this remote read itself; it holds by this remote's clock. Where
+  // the player named the forecast's place, this remote asks the forecast's
+  // sources itself as often as the player would, and says when next.
   function forecastWords(st) {
     var end = st.forecast_until ? new Date(st.forecast_until * 1000) : null;
-    if (st.forecast === 'held') return end ? 'the player\'s last reading, held until ' + end.toLocaleTimeString() : 'the player\'s last reading, which names no end: held until the player says otherwise';
-    if (st.forecast === 'over') return 'the player\'s last reading ended ' + (end ? end.toLocaleString() : 'before') + ': none is shown until the player answers';
-    return 'none: no reading of the player is held';
+    var next = st.forecast_next ? new Date(st.forecast_next * 1000) : null;
+    var from = st.forecast_from || '';
+    var whose = from === 'kept' ? 'the last reading kept' : (from && from !== 'player' ? 'this remote\'s own reading from ' + from : 'the player\'s last reading');
+    var asking = next ? ' · this remote asks the forecast\'s sources itself, ' + (next.getTime() > Date.now() ? 'next at ' + next.toLocaleTimeString() : 'now') : '';
+    var problem = st.forecast_problem ? ' · ' + st.forecast_problem : '';
+    if (st.forecast === 'held') return (end ? whose + ', held until ' + end.toLocaleTimeString() : whose + ', which names no end: held until the player says otherwise') + asking + problem;
+    if (st.forecast === 'over') return whose + ' ended ' + (end ? end.toLocaleString() : 'before') + (next ? '' : ': none is shown until the player answers') + asking + problem;
+    return (next ? 'none yet' : 'none: no reading is held, and the player named no place for this remote to ask for') + asking + problem;
   }
   function statusRows(st) {
     return [
